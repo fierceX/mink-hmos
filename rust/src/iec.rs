@@ -69,6 +69,8 @@ impl IecClient {
         let out_r = std::fs::File::from(out_r);
         let err_r = std::fs::File::from(err_r);
 
+        // 整个命令（含轮询等待）共用一个截止时间。
+        let deadline = Instant::now() + timeout;
         let mut stream = UnixStream::connect(&self.socket)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
@@ -125,7 +127,16 @@ impl IecClient {
 
         // 进程是否结束由控制通道确认（socket 上已有读写超时）。超时说明
         // 命令没结束：直接报错，不再等输出，否则又是一次无限阻塞。
-        let exit_code = self.wait(&mut stream, pid).map_err(|error| {
+        let exit_code = self.wait(&mut stream, pid, deadline).map_err(|error| {
+            // 超时或控制通道异常：子进程可能还在跑（死循环、长命令）。
+            // IEC 协议没有 kill 操作，同 UID 下 `SIGKILL` 是唯一兜底；
+            // 失败也无妨，至少当前工具调用已经返回。
+            if let Ok(raw) = i32::try_from(pid) {
+                // SAFETY: pid 来自 IEC 的 exec 应答，与宿主同一 PID 命名空间。
+                unsafe {
+                    libc::kill(raw, libc::SIGKILL);
+                }
+            }
             io::Error::new(
                 error.kind(),
                 format!("command did not finish within the timeout: {error}"),
@@ -179,20 +190,37 @@ impl IecClient {
     }
 
     /// 等待进程结束。
-    fn wait(&self, stream: &mut UnixStream, pid: u32) -> io::Result<i32> {
+    /// 轮询等待进程结束。
+    ///
+    /// `OP_WAIT` 是**轮询**语义（`exec/shim.c` 的 state 只有 1 才表示退出，
+    /// 0 表示仍在运行）；只问一次就把状态当退出码会把长命令误判成瞬时成功。
+    fn wait(&self, stream: &mut UnixStream, pid: u32, deadline: Instant) -> io::Result<i32> {
         let mut body = Vec::with_capacity(4);
         body.extend_from_slice(&pid.to_be_bytes());
-        send_frame(stream, OP_WAIT, &body, &[])?;
-        let (op, reply) = recv_frame(stream)?;
-        if op != OP_WAIT || reply.len() < 8 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unexpected wait reply: op={op} len={}", reply.len()),
-            ));
+        loop {
+            send_frame(stream, OP_WAIT, &body, &[])?;
+            let (op, reply) = recv_frame(stream)?;
+            if op != OP_WAIT || reply.len() < 8 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected wait reply: op={op} len={}", reply.len()),
+                ));
+            }
+            let state = u32::from_be_bytes([reply[0], reply[1], reply[2], reply[3]]);
+            let status = u32::from_be_bytes([reply[4], reply[5], reply[6], reply[7]]);
+            if state == 1 {
+                return Ok(status as i32);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "command did not finish before the deadline",
+                ));
+            }
+            // 与服务端轮询间隔对齐，别把控制通道打满。
+            std::thread::sleep(Duration::from_millis(20).min(deadline - now));
         }
-        let _state = u32::from_be_bytes([reply[0], reply[1], reply[2], reply[3]]);
-        let status = u32::from_be_bytes([reply[4], reply[5], reply[6], reply[7]]);
-        Ok(status as i32)
     }
 }
 

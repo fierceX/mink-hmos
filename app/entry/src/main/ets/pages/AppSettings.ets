@@ -100,9 +100,17 @@ struct AppSettingsPage {
         info.appInfo.accessTokenId,
         'ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY' as Permissions
       );
-      this.downloadGranted =
-        status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED &&
-        probeWritable(`${DOWNLOAD_ROOT}/mink`);
+      if (status !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        this.downloadGranted = false;
+        return;
+      }
+      // 权限可能是用户在系统设置里手动给的：子目录还没建时 probe 会因
+      // ENOENT 直接失败，页面就会误显“未授权”。先补建再探测。
+      const minkDir = `${DOWNLOAD_ROOT}/mink`;
+      if (!fileIo.accessSync(minkDir)) {
+        fileIo.mkdirSync(minkDir, true);
+      }
+      this.downloadGranted = probeWritable(minkDir);
     } catch (e) {
       console.info(`[mink-app] check download permission failed: ${(e as BusinessError).message}`);
       this.downloadGranted = false;

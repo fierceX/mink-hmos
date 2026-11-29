@@ -242,7 +242,9 @@ struct Index {
         console.info(`[mink-app] IEC ensure threw: ${(e as BusinessError).message}`);
       }
 
-      mink.init(home, 'deepseek-v4-flash', 2, stdlib, iecReady);
+      // d.ts 声明的是 `string | null`：显式归一，避免 ArkTS 严格模式下的
+      // `undefined` 不兼容。
+      mink.init(home, 'deepseek-v4-flash', 2, stdlib ?? null, iecReady ?? null);
 
       if (stdlib !== undefined) {
         try {
