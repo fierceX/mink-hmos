@@ -131,7 +131,13 @@ impl IecClient {
             // 超时或控制通道异常：子进程可能还在跑（死循环、长命令）。
             // IEC 协议没有 kill 操作，同 UID 下 `SIGKILL` 是唯一兜底；
             // 失败也无妨，至少当前工具调用已经返回。
-            if let Ok(raw) = i32::try_from(pid) {
+            //
+            // `raw > 0` 是硬性护栏：POSIX 里 `kill(0, SIGKILL)` 会杀掉**当前
+            // 进程组**（宿主 App 自己也在里面）。异常应答给出 pid == 0 时
+            // 宁可不杀，也不能把宿主带走。
+            if let Ok(raw) = i32::try_from(pid)
+                && raw > 0
+            {
                 // SAFETY: pid 来自 IEC 的 exec 应答，与宿主同一 PID 命名空间。
                 unsafe {
                     libc::kill(raw, libc::SIGKILL);
