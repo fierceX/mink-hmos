@@ -226,7 +226,6 @@ fn run_bootstrap(
     python_path: &str,
     bootstrap_path: &str,
     error_path: &str,
-    capture_path: &str,
     ctrl_fd: i32,
     timeout_secs: f64,
 ) -> Result<(), String> {
@@ -262,11 +261,8 @@ fn run_bootstrap(
             format!("for _mink_p in [{path_list}]:"),
             "    if _mink_p and _mink_p not in _mink_sys.path:".to_string(),
             "        _mink_sys.path.insert(0, _mink_p)".to_string(),
-            // bootstrap 在 fd 模式下不包装 stdout（CLI 靠 stdout 管道收输出）；
-            // native 嵌入没有那个管道，所以先接到捕获文件，结束后由宿主读入。
-            format!("_mink_cap = open({capture_path:?}, 'w', buffering=1)"),
-            "_mink_sys.stdout = _mink_cap".to_string(),
-            "_mink_sys.stderr = _mink_cap".to_string(),
+            // 不劫持全局 sys.stdout/stderr：run_embedded 已通过 guest builtins
+            // 把脚本输出发进控制帧，宿主库保持自己的流语义。
             "import traceback as _mink_tb".to_string(),
             "try:".to_string(),
             format!("    with open({bootstrap_path:?}, 'rb') as _mink_bf:"),
@@ -294,8 +290,13 @@ fn run_bootstrap(
             "            _mink_ef.write(_mink_tb.format_exc())".to_string(),
             "finally:".to_string(),
             "    _mink_sys.settrace(None)".to_string(),
+            // dup 出来的两个 fd 必须显式关闭，否则每轮 PTC 泄漏两个描述符。
             "    try:".to_string(),
-            "        _mink_cap.flush()".to_string(),
+            "        _mink_reader.close()".to_string(),
+            "    except BaseException:".to_string(),
+            "        pass".to_string(),
+            "    try:".to_string(),
+            "        _mink_writer.close()".to_string(),
             "    except BaseException:".to_string(),
             "        pass".to_string(),
         ]
@@ -329,7 +330,6 @@ fn run_bootstrap(
     _python_path: &str,
     _bootstrap_path: &str,
     _error_path: &str,
-    _capture_path: &str,
     _ctrl_fd: i32,
     _timeout_secs: f64,
 ) -> Result<(), String> {
@@ -510,7 +510,12 @@ impl PtcRuntime for NativePythonPtcRuntime {
     }
 
     fn resolve(&self, request: PtcRunRequest) -> anyhow::Result<PtcRunSpec> {
-        resolve_timeout_and_cwd(&self.config, request)
+        let mut spec = resolve_timeout_and_cwd(&self.config, request)?;
+        // 内嵌解释器是进程级单例，PTC 运行期间一直持有 PY_LOCK；若允许 guest
+        // 调 `tools.Python`，内层 `blocking_lock()` 会与外层自锁到超时。
+        // 脚本本身就在 CPython 里跑，本来也不需要这个工具。
+        spec.tool_names.retain(|name| name != "Python");
+        Ok(spec)
     }
 
     async fn run(
@@ -566,7 +571,8 @@ impl PtcRuntime for NativePythonPtcRuntime {
                 .to_string();
             // bootstrap 源码落盘：它是独立文件（`from __future__` 必须在文件
             // 开头），不能缩进包进 try 块。
-            let bootstrap_path = spec.cwd.join(format!(".mink-bootstrap-{token}.py"));
+            let bootstrap_file = spec.cwd.join(format!(".mink-bootstrap-{token}.py"));
+            let bootstrap_path = bootstrap_file.clone();
             if let Err(error) = std::fs::write(&bootstrap_path, mink::runtime::ptc::BOOTSTRAP_PY) {
                 return Ok(PtcRunResult {
                     output: Vec::new(),
@@ -578,16 +584,10 @@ impl PtcRuntime for NativePythonPtcRuntime {
                 });
             }
             let bootstrap_path = bootstrap_path.display().to_string();
-            // fd 模式下 bootstrap 不包装 stdout；它的输出由捕获文件回传。
-            let capture_path = spec
-                .cwd
-                .join(format!("ptc-stdout-{token}.txt"))
-                .display()
-                .to_string();
-            let capture_for_thread = capture_path.clone();
             // 看门狗用的截止时间：`drive_bootstrap` 只管协议层超时，管不住
             // 一个不再读写控制通道的紧循环。
             let timeout_for_thread = spec.timeout.as_secs_f64();
+            let error_for_thread = error_path.clone();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             std::thread::Builder::new()
                 .stack_size(8 * 1024 * 1024)
@@ -598,8 +598,7 @@ impl PtcRuntime for NativePythonPtcRuntime {
                     let _ = done_tx.send(run_bootstrap(
                         &python_path,
                         &bootstrap_path,
-                        &error_path,
-                        &capture_for_thread,
+                        &error_for_thread,
                         py_fd,
                         timeout_for_thread,
                     ));
@@ -624,16 +623,10 @@ impl PtcRuntime for NativePythonPtcRuntime {
             )
             .await;
 
-            // fd 模式下 bootstrap 不包装 stdout，程序输出在捕获文件里；
-            // 把它作为首块输出并回结果。
-            if let Ok(text) = std::fs::read_to_string(&capture_path)
-                && !text.trim().is_empty()
-            {
-                result
-                    .output
-                    .insert(0, mink::runtime::ptc::PtcOutputItem::Text(text));
-            }
-            let _ = std::fs::remove_file(&capture_path);
+            // 每次执行的 bootstrap 源码与错误落盘都是临时文件，结束后删掉：
+            // 否则工作区会被 `.mink-bootstrap-*` 堆满。
+            let _ = std::fs::remove_file(&bootstrap_file);
+            let _ = std::fs::remove_file(&error_path);
 
             // bootstrap 写完终帧就退出；给它一点收尾时间。
             if let Ok(Ok(Err(error))) =

@@ -264,7 +264,13 @@ struct Index {
   /** 系统返回键：先让 WebView 回退历史，退不动才交给系统。 */
   onBackPress(): boolean {
     if (this.url === '') return false;
-    return this.controller.accessBackward();
+    // accessBackward 只查询不动作：只 return 它会把返回键吃掉却什么都不做，
+    // 表现为“按了没反应”。有历史才回退并消费事件。
+    if (this.controller.accessBackward()) {
+      this.controller.backward();
+      return true;
+    }
+    return false;
   }
 
   build() {
