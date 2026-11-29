@@ -15,8 +15,8 @@ crate-type = ["cdylib"]
 # `mink-server` 不在 crates.io，`mink-core` 的移动端接入面（ShellBackend /
 # PythonBackend / drive_bootstrap）也还没发版，所以两个都从仓库取源码。
 # 本地开发用下方 `[patch]` 覆盖成路径依赖，改 mink 立即生效。
-mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", rev = "c93d325", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", rev = "c93d325", features = ["web-api"] }
+mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", rev = "bb6bacb", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", rev = "bb6bacb", features = ["web-api"] }
 
 axum = "0.8"
 ctor = "0.2"
