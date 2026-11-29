@@ -73,9 +73,15 @@ struct Index {
       if (!fileIo.accessSync(configHome)) {
         fileIo.mkdirSync(configHome, true);
       }
+      const target = `${configHome}/.minkrc`;
+      // 只做首次播种：用户改过（或 Web 设置页写过）的配置不能被每次启动
+      // 覆盖掉，否则 api_key / 端点会被随包模板还原。
+      if (fileIo.accessSync(target)) {
+        return;
+      }
       const data = getContext(this).resourceManager.getRawFileContentSync('minkrc');
       const file = fileIo.openSync(
-        `${configHome}/.minkrc`,
+        target,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
       );
       fileIo.writeSync(file.fd, data.buffer as ArrayBuffer);
@@ -147,10 +153,9 @@ struct Index {
         }
       }
       if (!fileIo.accessSync(marker)) {
-        fileIo.writeSync(
-          fileIo.openSync(marker, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY).fd,
-          '1'
-        );
+        const handle = fileIo.openSync(marker, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
+        fileIo.writeSync(handle.fd, '1');
+        fileIo.closeSync(handle);
       }
     } catch (e) {
       console.info(`[mink-app] python runtime prepare failed: ${(e as BusinessError).message}`);
@@ -254,6 +259,12 @@ struct Index {
       this.error = (e as BusinessError).message;
       console.info(`[mink-app] boot failed: ${this.error}`);
     }
+  }
+
+  /** 系统返回键：先让 WebView 回退历史，退不动才交给系统。 */
+  onBackPress(): boolean {
+    if (this.url === '') return false;
+    return this.controller.accessBackward();
   }
 
   build() {

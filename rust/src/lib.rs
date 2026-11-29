@@ -131,8 +131,12 @@ pub fn init(
     let _ = HOME.set(PathBuf::from(&home));
     // 加载用户级配置（`MINK_HOME` 已在上面指向宿主写入的目录），
     // 这样新建工作区不用各自带一份 `.minkrc`。
+    // 用户层配置读不出来时不要静默回退默认工具集（那会放开用户收紧过的
+    // 限制）：把错误交给宿主，由 ArkTS 决定提示还是重置配置。
     let mut registry =
-        Registry::new_with_user_layer(PathBuf::from(home), model, max_running as usize);
+        Registry::new_with_user_layer(PathBuf::from(home), model, max_running as usize).map_err(
+            |error| Error::from_reason(format!("cannot load user configuration: {error}")),
+        )?;
     // 图片输入默认关闭；直接注入用户层，不依赖环境变量解析（`Registry::new`
     // 用的是 `AgentConfig::default()`，不会去读进程环境）。
     //

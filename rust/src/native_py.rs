@@ -21,6 +21,12 @@ use mink::runtime::ptc::{
 #[cfg(target_env = "ohos")]
 static INIT: Mutex<()> = Mutex::new(());
 
+/// 内嵌解释器是**进程级单例**：`sys.stdout`、`sys.path`、cwd、临时文件名
+/// 都是全局的，两路会话同时跑会互相踩踏。这里把每次 Python 执行串行化。
+/// `native_py` 的 async 路径用 `.lock().await`，同步的 `PythonBackend`
+/// 用 `.blocking_lock()`。
+pub(crate) static PY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(target_env = "ohos")]
 mod ffi {
     use std::os::raw::{c_char, c_int};
@@ -126,20 +132,45 @@ impl Drop for GilGuard {
 /// 用户代码通过 `SCRIPT`（文件路径）传入，避免把任意源码拼进 Python 字面量。
 #[cfg(target_env = "ohos")]
 const WRAPPER: &str = r#"
-import io, sys, traceback
+import builtins as _mink_builtin_mod
+import io, os, sys, time, traceback
 _mink_out, _mink_err, _mink_exc = io.StringIO(), io.StringIO(), ""
 _old_out, _old_err = sys.stdout, sys.stderr
 sys.stdout, sys.stderr = _mink_out, _mink_err
+# 不改进程 cwd（同进程里还有别的会话和子进程）：把相对路径的 open 绑到本次
+# 调用的工作区。pathlib / 原生扩展仍遵循宿主进程 cwd，调用方应传绝对路径。
+def _mink_open(file, *args, **kwargs):
+    if not isinstance(file, int):
+        path = os.fspath(file)
+        base = os.fsencode(CWD) if isinstance(path, bytes) else CWD
+        file = os.path.join(base, path)
+    return _mink_builtin_mod.open(file, *args, **kwargs)
+_mink_guest_builtins = dict(vars(_mink_builtin_mod))
+_mink_guest_builtins["open"] = _mink_open
+# 纯 Python 死循环不会自己让出控制权；靠 C 侧异步打断在嵌入环境里要跨线程
+# 操作 GIL，风险高。这里用 trace 钩子每 256 行检查一次截止时间，超时抛
+# TimeoutError，被下面的 BaseException 捕获后作为普通异常回报。
+_mink_ticks = 0
+_mink_deadline = time.monotonic() + TIMEOUT_SECONDS
+def _mink_watch(frame, event, arg):
+    global _mink_ticks
+    _mink_ticks += 1
+    if _mink_ticks % 256 == 0 and time.monotonic() > _mink_deadline:
+        raise TimeoutError("mink: execution exceeded the tool timeout")
+    return _mink_watch
+sys.settrace(_mink_watch)
 try:
     with open(SCRIPT, "rb") as _mink_f:
         _mink_src = _mink_f.read()
-    exec(compile(_mink_src, "<mink-ptc>", "exec"), {"__name__": "__main__"})
+    exec(compile(_mink_src, "<mink-ptc>", "exec"),
+         {"__name__": "__main__", "__builtins__": _mink_guest_builtins})
 except SystemExit as _mink_exit:
     if _mink_exit.code not in (None, 0):
         _mink_exc = "SystemExit: %s" % (_mink_exit.code,)
 except BaseException:
     _mink_exc = traceback.format_exc()
 finally:
+    sys.settrace(None)
     sys.stdout, sys.stderr = _old_out, _old_err
 MINK_OUT = _mink_out.getvalue()
 MINK_ERR = _mink_err.getvalue()
@@ -196,6 +227,8 @@ fn run_bootstrap(
     bootstrap_path: &str,
     error_path: &str,
     capture_path: &str,
+    ctrl_fd: i32,
+    timeout_secs: f64,
 ) -> Result<(), String> {
     use std::ffi::CString;
 
@@ -203,9 +236,8 @@ fn run_bootstrap(
     // SAFETY: 单次初始化；随后所有调用都在持有 GIL 的前提下进行。
     let _gil = GilGuard::acquire();
     unsafe {
-        // `os.environ` 在解释器初始化时就缓存了；Rust 侧 `set_var` 不会反映到
-        // Python。控制 fd 与 sys.path 必须在这里直接注入。
-        let ctrl_fd = std::env::var("MINK_PTC_CTRL_FD").unwrap_or_default();
+        // 控制 fd 由调用方直接传参：走进程环境变量会让两路并发会话互相覆盖
+        // （`os.environ` 在解释器初始化时缓存，本来也不该跨调用共享）。
         let path_list = python_path
             .split(':')
             .map(|entry| format!("{entry:?}"))
@@ -215,7 +247,18 @@ fn run_bootstrap(
         // 语法错误）。bootstrap 末尾是 `sys.exit(_main())`，0 退出也算正常。
         let wrapped = [
             "import os as _mink_os, sys as _mink_sys".to_string(),
-            format!("_mink_os.environ['MINK_PTC_CTRL_FD'] = {ctrl_fd:?}"),
+            // 死循环兜底：drive_bootstrap 的超时只能收尾协议层，管不住一个
+            // 不再读写控制通道的紧循环。
+            format!("_mink_deadline = __import__('time').monotonic() + {timeout_secs}"),
+            "_mink_ticks = 0".to_string(),
+            "def _mink_watch(frame, event, arg):".to_string(),
+            "    global _mink_ticks".to_string(),
+            "    _mink_ticks += 1".to_string(),
+            "    if _mink_ticks % 256 == 0 and __import__('time').monotonic() > _mink_deadline:"
+                .to_string(),
+            "        raise TimeoutError('mink: execution exceeded the tool timeout')".to_string(),
+            "    return _mink_watch".to_string(),
+            "_mink_sys.settrace(_mink_watch)".to_string(),
             format!("for _mink_p in [{path_list}]:"),
             "    if _mink_p and _mink_p not in _mink_sys.path:".to_string(),
             "        _mink_sys.path.insert(0, _mink_p)".to_string(),
@@ -228,9 +271,19 @@ fn run_bootstrap(
             "try:".to_string(),
             format!("    with open({bootstrap_path:?}, 'rb') as _mink_bf:"),
             "        _mink_src = _mink_bf.read()".to_string(),
+            // 用非 __main__ 名字加载：末尾的 `__main__` 守卫不触发，模块只
+            // 导出 run_embedded；控制流由这里显式传入（宿主契约，不改全局状态）。
             format!(
-                "    exec(compile(_mink_src, {bootstrap_path:?}, 'exec'), {{'__name__': '__main__', '__file__': {bootstrap_path:?}}})"
+                "    _mink_ns = {{'__name__': 'mink_bootstrap', '__file__': {bootstrap_path:?}}}"
             ),
+            format!("    exec(compile(_mink_src, {bootstrap_path:?}, 'exec'), _mink_ns)"),
+            format!(
+                "    _mink_reader = _mink_os.fdopen(_mink_os.dup({ctrl_fd}), 'rb', buffering=0)"
+            ),
+            format!(
+                "    _mink_writer = _mink_os.fdopen(_mink_os.dup({ctrl_fd}), 'wb', buffering=0)"
+            ),
+            "    _mink_ns['run_embedded'](_mink_reader, _mink_writer)".to_string(),
             "except BaseException as _mink_exc:".to_string(),
             // 关键：不能 re-raise。bootstrap 在用户脚本抛异常时 `_main()` 返回 1，
             // 会变成 SystemExit(1)；re-raise 会让 PyRun_SimpleString 走
@@ -240,6 +293,7 @@ fn run_bootstrap(
             format!("        with open({error_path:?}, 'w') as _mink_ef:"),
             "            _mink_ef.write(_mink_tb.format_exc())".to_string(),
             "finally:".to_string(),
+            "    _mink_sys.settrace(None)".to_string(),
             "    try:".to_string(),
             "        _mink_cap.flush()".to_string(),
             "    except BaseException:".to_string(),
@@ -276,6 +330,8 @@ fn run_bootstrap(
     _bootstrap_path: &str,
     _error_path: &str,
     _capture_path: &str,
+    _ctrl_fd: i32,
+    _timeout_secs: f64,
 ) -> Result<(), String> {
     Err("native python is only available on ohos".to_string())
 }
@@ -287,6 +343,7 @@ pub(crate) fn execute_script(
     script: &str,
     cwd: &std::path::Path,
     max_output: usize,
+    timeout: Option<std::time::Duration>,
 ) -> PtcRunResult {
     use mink::runtime::ptc::PtcOutputItem;
     use std::ffi::{CStr, CString};
@@ -298,7 +355,16 @@ pub(crate) fn execute_script(
     };
 
     // 脚本落到 cwd 下的临时文件：包装脚本按路径读取，避免源码转义。
-    let script_path = cwd.join(".mink-ptc-script.py");
+    // 名字带 pid + 纳秒：两路调用即使并发也不会互相覆盖。
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0)
+    );
+    let script_path = cwd.join(format!(".mink-ptc-script-{unique}.py"));
     if let Err(error) = std::fs::write(&script_path, script) {
         return failure(
             PtcFailureKind::SandboxUnavailable,
@@ -325,7 +391,13 @@ pub(crate) fn execute_script(
         // 注入 SCRIPT 供包装脚本读取。
         let script_value = CString::new(script_path.to_string_lossy().as_bytes())
             .unwrap_or_else(|_| CString::new("/dev/null").expect("literal"));
-        let Ok(setter) = CString::new(format!("SCRIPT = {script_value:?}")) else {
+        // 相对路径必须落在会话 cwd 上；超时交给 WRAPPER 的 trace 钩子。
+        let cwd_value = CString::new(cwd.to_string_lossy().as_bytes())
+            .unwrap_or_else(|_| CString::new(".").expect("literal"));
+        let timeout_secs = timeout.map(|limit| limit.as_secs_f64()).unwrap_or(1e18);
+        let Ok(setter) = CString::new(format!(
+            "SCRIPT = {script_value:?}\nCWD = {cwd_value:?}\nTIMEOUT_SECONDS = {timeout_secs:.6}"
+        )) else {
             return failure(PtcFailureKind::Protocol, "script setter".to_string());
         };
         if ffi::PyRun_String(setter.as_ptr(), ffi::PY_FILE_INPUT, globals, globals).is_null() {
@@ -385,7 +457,12 @@ pub(crate) fn execute_script(
 
         let truncated = text.len() > max_output;
         if truncated {
-            text.truncate(max_output);
+            // 直接 `truncate` 会在多字节字符中间切开而 panic；退到最近的字符边界。
+            let mut cut = max_output.min(text.len());
+            while cut > 0 && !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
         }
         let mut output = Vec::new();
         if !text.is_empty() {
@@ -413,6 +490,7 @@ pub(crate) fn execute_script(
     _script: &str,
     _cwd: &std::path::Path,
     _max_output: usize,
+    _timeout: Option<std::time::Duration>,
 ) -> PtcRunResult {
     PtcRunResult {
         output: Vec::new(),
@@ -459,24 +537,36 @@ impl PtcRuntime for NativePythonPtcRuntime {
             use std::os::fd::AsRawFd;
             use tokio::io::BufReader;
 
+            // 内嵌解释器是进程级单例（sys.path / sys.stdout / cwd / 临时文件
+            // 都是全局的）：同一时刻只允许一路执行。
+            let _guard = PY_LOCK.lock().await;
+
             // 控制通道：bootstrap 接管其中一端，宿主在另一端跑内置协议
             // （工具调用、输出限额、超时收尾都在那里）。
             let (py_end, host_end) = std::os::unix::net::UnixStream::pair().map_err(|error| {
                 anyhow::anyhow!("cannot create PTC control socketpair: {error}")
             })?;
             let py_fd = py_end.as_raw_fd();
-            // SAFETY: 在 Python 线程启动之前设置。
-            unsafe {
-                std::env::set_var("MINK_PTC_CTRL_FD", py_fd.to_string());
-            }
 
+            // 每次执行用独立文件名：同一工作区里两路会话（或上一次的残留）
+            // 不能互相覆盖，也不能把旧错误当成本次失败。
+            let token = format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos())
+                    .unwrap_or(0)
+            );
             let python_path = self.python_path.clone();
-            let error_path = spec.cwd.join("bootstrap-error.txt").display().to_string();
-            // 清掉上一次的残留，否则会把旧错误当成本次失败。
-            let _ = std::fs::remove_file(&error_path);
+            let error_path = spec
+                .cwd
+                .join(format!("bootstrap-error-{token}.txt"))
+                .display()
+                .to_string();
             // bootstrap 源码落盘：它是独立文件（`from __future__` 必须在文件
             // 开头），不能缩进包进 try 块。
-            let bootstrap_path = spec.cwd.join(".mink-bootstrap.py");
+            let bootstrap_path = spec.cwd.join(format!(".mink-bootstrap-{token}.py"));
             if let Err(error) = std::fs::write(&bootstrap_path, mink::runtime::ptc::BOOTSTRAP_PY) {
                 return Ok(PtcRunResult {
                     output: Vec::new(),
@@ -489,8 +579,15 @@ impl PtcRuntime for NativePythonPtcRuntime {
             }
             let bootstrap_path = bootstrap_path.display().to_string();
             // fd 模式下 bootstrap 不包装 stdout；它的输出由捕获文件回传。
-            let capture_path = spec.cwd.join("ptc-stdout.txt").display().to_string();
+            let capture_path = spec
+                .cwd
+                .join(format!("ptc-stdout-{token}.txt"))
+                .display()
+                .to_string();
             let capture_for_thread = capture_path.clone();
+            // 看门狗用的截止时间：`drive_bootstrap` 只管协议层超时，管不住
+            // 一个不再读写控制通道的紧循环。
+            let timeout_for_thread = spec.timeout.as_secs_f64();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             std::thread::Builder::new()
                 .stack_size(8 * 1024 * 1024)
@@ -503,6 +600,8 @@ impl PtcRuntime for NativePythonPtcRuntime {
                         &bootstrap_path,
                         &error_path,
                         &capture_for_thread,
+                        py_fd,
+                        timeout_for_thread,
                     ));
                 })
                 .map_err(|error| anyhow::anyhow!("cannot start python thread: {error}"))?;

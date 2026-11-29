@@ -28,8 +28,18 @@ impl PythonBackend for NativePythonBackend {
             .cwd
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        // 复用同一套执行逻辑（GIL、WRAPPER、脚本落盘）。
-        let result = native_py::execute_script(&self.python_path, request.script, &cwd, usize::MAX);
+        // 内嵌解释器是进程级单例：与 PTC 的 `RunCode` 共用一把锁，避免两路
+        // 执行同时改写 sys.path / sys.stdout / cwd。
+        // 同步 trait 方法，用 blocking_lock（调用方已在阻塞上下文中）。
+        let _guard = native_py::PY_LOCK.blocking_lock();
+        // 复用同一套执行逻辑（GIL、WRAPPER、脚本落盘、超时看门狗）。
+        let result = native_py::execute_script(
+            &self.python_path,
+            request.script,
+            &cwd,
+            usize::MAX,
+            Some(request.timeout),
+        );
         let mut stdout = String::new();
         for item in &result.output {
             if let mink::runtime::ptc::PtcOutputItem::Text(text) = item {
