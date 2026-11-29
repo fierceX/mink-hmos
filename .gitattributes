@@ -1,0 +1,4 @@
+# 随包原生库与 Python 运行时：可重建但重建成本高（CPython 交叉编译 +
+# 三方库整理），且体积大。用 LFS 管理，clone 即用。
+app/entry/libs/arm64-v8a/** filter=lfs diff=lfs merge=lfs -text
+app/entry/src/main/resources/rawfile/*.zip filter=lfs diff=lfs merge=lfs -text

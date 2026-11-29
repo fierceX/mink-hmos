@@ -1,13 +1,8 @@
 # Rust 构建产物
 rust/target/
 
-# 随包原生库：从 mink 仓库的 third_party 与 CPython 构建产物复制而来
-# （129 MB，可重建；见 AGENTS.md「运行时资产不进 git」）
-app/entry/libs/arm64-v8a/
-
-# Python 运行时：同上，从 CPython 发行版与三方包整理而来
-app/entry/src/main/resources/rawfile/*.zip
-# 含真实 api_key 的配置模板；由宿主在构建时提供
+# 随包原生库与 Python 运行时走 Git LFS（见 .gitattributes），不再忽略。
+# 含真实 api_key 的配置模板仍然排除：它不该进版本历史，LFS 也不行。
 app/entry/src/main/resources/rawfile/minkrc
 
 # 鸿蒙构建产物
