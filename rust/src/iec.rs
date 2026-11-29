@@ -1,0 +1,298 @@
+//! IEC exec 服务的 Rust 客户端。
+//!
+//! 协议来自 `third_party/bettersh/iec/common/sock_client.c` 与
+//! `exec/shim.c`：
+//!
+//! ```text
+//! 帧    = [total:u32 BE][hdr_len:u16 BE][version:u16 BE][op:u32 BE][rsv:u32 BE][body]
+//! 执行  = [flags][call_method][argc][envc][fd_count]
+//!         + fd_count × [target_fd:u32]
+//!         + NUL 字符串：file, cwd, argv*, env*
+//! 响应  = [pid:u32]（flags 带 EXEC_PID_REPLY）
+//! 等待  = [pid:u32] -> [state:u32][status:u32]
+//! ```
+//!
+//! 设备上 `execve` 被禁止（IEC 自报 `caps.exec = 0`），所以命令只能由 IEC
+//! 执行核在 fork 出的子进程里 dlopen 随包签名的 `.so` 来跑。这里只做客户端，
+//! 不复制它的 loader / fake root。
+
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+const SOCK_HDR_LEN: usize = 16;
+const SOCK_VERSION: u16 = 1;
+const OP_EXECUTE: u32 = 201;
+const OP_WAIT: u32 = 202;
+
+// 程序化调用一律 flags=0（见 `encode_execute`）：`EXEC_FLAG_WAIT` 的语义是
+// “替换调用方”，在 app 进程里必然失败，所以这里不再定义这两个标志。
+const EXEC_PID_REPLY: usize = 4;
+
+/// 一次命令执行的结果。
+pub struct ShellOutcome {
+    pub output: String,
+    /// 进程退出码；被信号终止时为 128+signal。
+    pub exit_code: i32,
+    pub truncated: bool,
+}
+
+pub struct IecClient {
+    socket: String,
+}
+
+impl IecClient {
+    pub fn new(socket: impl Into<String>) -> Self {
+        Self {
+            socket: socket.into(),
+        }
+    }
+
+    /// 执行一条命令，合并 stdout/stderr 返回。
+    ///
+    /// `cwd` 为工作目录（IEC 的 fake root 内路径），`max_output` 限制返回
+    /// 字节数，超出部分丢弃并置 `truncated`。
+    pub fn run(
+        &self,
+        command: &str,
+        cwd: &str,
+        max_output: usize,
+        timeout: Duration,
+    ) -> io::Result<ShellOutcome> {
+        // 0 号 fd 给 /dev/null：命令不读 stdin（agent 场景没有交互输入）。
+        let stdin = std::fs::OpenOptions::new().read(true).open("/dev/null")?;
+        // 三个**各自独立**的 fd：SCM_RIGHTS 里重复的 fd 会让服务端的
+        // fd_count 与 target 表对不上（参考实现同样是三条独立管道）。
+        let (out_r, out_w) = pipe()?;
+        let (err_r, err_w) = pipe()?;
+        let mut out_r = std::fs::File::from(out_r);
+        let mut err_r = std::fs::File::from(err_r);
+
+        let mut stream = UnixStream::connect(&self.socket)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+
+        // argv 由 IEC 侧拼装：它需要一个 shell，让 `-lc` 语义（管道、
+        // 重定向、通配符）由 mksh 提供，而不是我们解析。
+        let argv = ["sh", "-lc", command];
+        // PATH 必须是 fake root **内** 的路径：IEC 会把它重写到 fake root 下
+        // （UnderFakeRoot）。写成宿主绝对路径会被二次加前缀，反而找不到
+        // launcher。参考实现的默认值同样是 /usr/bin:/bin。
+        let env = vec![
+            "PATH=/bin:/usr/bin".to_string(),
+            "HOME=/".to_string(),
+            format!("IEC_JOB=mink-{}", std::process::id()),
+        ];
+        let request = encode_execute(&argv, cwd, &env, &[0, 1, 2]);
+        let fds = [stdin.as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()];
+        send_frame(&mut stream, OP_EXECUTE, &request, &fds)?;
+
+        let pid = {
+            let (op, body) = recv_frame(&mut stream)?;
+            if op != OP_EXECUTE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unexpected exec reply op={op}"),
+                ));
+            }
+            // 8 字节 = 拒绝执行，第 5..8 字节是 errno（见 exec/shim.c：
+            // PATH 找不到程序时用这个更长的应答，好让调用方拿到 ENOENT）。
+            if body.len() >= 8 {
+                let errno = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+                return Err(io::Error::from_raw_os_error(errno as i32));
+            }
+            if body.len() < EXEC_PID_REPLY {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "exec reply named no process".to_string(),
+                ));
+            }
+            u32::from_be_bytes([body[0], body[1], body[2], body[3]])
+        };
+
+        // 父进程这侧的写端必须关掉，否则读端永远等不到 EOF。
+        drop(out_w);
+        drop(err_w);
+
+        // 两个管道分别读，避免一边写满把子进程堵死。
+        let out_reader = std::thread::spawn(move || read_capped(&mut out_r, max_output));
+        let err_reader = std::thread::spawn(move || read_capped(&mut err_r, max_output / 4));
+        let (out_bytes, out_trunc) = out_reader
+            .join()
+            .map_err(|_| io::Error::other("stdout reader panicked"))?;
+        let (err_bytes, err_trunc) = err_reader
+            .join()
+            .map_err(|_| io::Error::other("stderr reader panicked"))?;
+        let mut collected = out_bytes;
+        if !err_bytes.is_empty() {
+            if !collected.is_empty() && !collected.ends_with(b"\n") {
+                collected.push(b'\n');
+            }
+            collected.extend_from_slice(&err_bytes);
+        }
+        let truncated = out_trunc || err_trunc;
+
+        let exit_code = self.wait(&mut stream, pid).unwrap_or(-1);
+        Ok(ShellOutcome {
+            output: String::from_utf8_lossy(&collected).into_owned(),
+            exit_code,
+            truncated,
+        })
+    }
+
+    /// 等待进程结束。
+    fn wait(&self, stream: &mut UnixStream, pid: u32) -> io::Result<i32> {
+        let mut body = Vec::with_capacity(4);
+        body.extend_from_slice(&pid.to_be_bytes());
+        send_frame(stream, OP_WAIT, &body, &[])?;
+        let (op, reply) = recv_frame(stream)?;
+        if op != OP_WAIT || reply.len() < 8 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected wait reply: op={op} len={}", reply.len()),
+            ));
+        }
+        let _state = u32::from_be_bytes([reply[0], reply[1], reply[2], reply[3]]);
+        let status = u32::from_be_bytes([reply[4], reply[5], reply[6], reply[7]]);
+        Ok(status as i32)
+    }
+}
+
+/// 读到 EOF，最多保留 `cap` 字节。
+fn read_capped(reader: &mut std::fs::File, cap: usize) -> (Vec<u8>, bool) {
+    let mut collected = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if collected.len() < cap {
+                    let room = cap - collected.len();
+                    let take = room.min(n);
+                    collected.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (collected, truncated)
+}
+
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0 as RawFd; 2];
+    // SAFETY: `fds` 是两个合法 `int` 的数组，pipe(2) 成功时填入两个 fd。
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe(2) 返回的是本进程新拥有的描述符。
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+/// `OP_EXECUTE` 的请求体。
+fn encode_execute(argv: &[&str], cwd: &str, env: &[String], targets: &[u32]) -> Vec<u8> {
+    // flags 必须为 0：EXEC_FLAG_WAIT 会让服务端按“替换调用方”的 execve 语义
+    // 处理，而 app 进程不能替换自己（设备上 execve 本身也被禁），结果是
+    // ENOEXEC。程序化调用一律走 fork + 显式 stdio（见 exec/exec_session.cpp）。
+    let flags = 0u32;
+    let mut body = Vec::with_capacity(64 + argv.iter().map(|a| a.len() + 1).sum::<usize>());
+    body.extend_from_slice(&flags.to_be_bytes());
+    // call_method = CALL_EXECVP(2)：按 PATH 查找程序，正是 shell 命令需要的。
+    body.extend_from_slice(&2u32.to_be_bytes());
+    body.extend_from_slice(&(argv.len() as u32).to_be_bytes());
+    body.extend_from_slice(&(env.len() as u32).to_be_bytes());
+    body.extend_from_slice(&(targets.len() as u32).to_be_bytes());
+    for target in targets {
+        body.extend_from_slice(&target.to_be_bytes());
+    }
+    // 字符串顺序：file, cwd, argv*, env*（全部 NUL 结尾）。
+    push_cstr(&mut body, argv.first().copied().unwrap_or("sh"));
+    push_cstr(&mut body, cwd);
+    for arg in argv {
+        push_cstr(&mut body, arg);
+    }
+    for entry in env {
+        push_cstr(&mut body, entry);
+    }
+    body
+}
+
+fn push_cstr(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(value.as_bytes());
+    out.push(0);
+}
+
+fn send_frame(stream: &mut UnixStream, op: u32, body: &[u8], fds: &[RawFd]) -> io::Result<()> {
+    let total = (SOCK_HDR_LEN + body.len()) as u32;
+    let mut frame = Vec::with_capacity(total as usize);
+    frame.extend_from_slice(&total.to_be_bytes());
+    frame.extend_from_slice(&(SOCK_HDR_LEN as u16).to_be_bytes());
+    frame.extend_from_slice(&SOCK_VERSION.to_be_bytes());
+    frame.extend_from_slice(&op.to_be_bytes());
+    frame.extend_from_slice(&0u32.to_be_bytes());
+    frame.extend_from_slice(body);
+
+    if fds.is_empty() {
+        stream.write_all(&frame)?;
+        return Ok(());
+    }
+
+    // 带 SCM_RIGHTS 发送：IEC 用它把 stdio 交接给子进程。
+    let mut iov = libc::iovec {
+        iov_base: frame.as_ptr() as *mut libc::c_void,
+        iov_len: frame.len(),
+    };
+    // 控制消息缓冲区需要按 CMSG 对齐，用 8 字节对齐的数组。
+    let mut control = vec![0u8; 64 + std::mem::size_of_val(fds)];
+    // SAFETY: 下面按 sendmsg(2) 的要求手工填 cmsghdr；长度与 alignment 已保证。
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = control.len() as _;
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of_val(fds) as u32) as _;
+        std::ptr::copy_nonoverlapping(
+            fds.as_ptr() as *const u8,
+            libc::CMSG_DATA(cmsg),
+            std::mem::size_of_val(fds),
+        );
+        msg.msg_controllen = (*cmsg).cmsg_len as _;
+        let sent = libc::sendmsg(stream.as_raw_fd(), &msg, 0);
+        if sent < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn recv_frame(stream: &mut UnixStream) -> io::Result<(u32, Vec<u8>)> {
+    let mut header = [0u8; SOCK_HDR_LEN];
+    stream.read_exact(&mut header)?;
+    let total = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let hdr_len = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let op = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    if total < hdr_len || hdr_len < SOCK_HDR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("bad frame: total={total} hdr={hdr_len}"),
+        ));
+    }
+    let body_len = total - hdr_len;
+    let mut body = vec![0u8; body_len];
+    if body_len > 0 {
+        stream.read_exact(&mut body)?;
+    }
+    Ok((op, body))
+}

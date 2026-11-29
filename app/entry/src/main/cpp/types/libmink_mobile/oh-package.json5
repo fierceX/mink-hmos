@@ -1,0 +1,6 @@
+{
+  "name": "libmink_mobile.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "Embedded mink agent runtime for HarmonyOS"
+}
