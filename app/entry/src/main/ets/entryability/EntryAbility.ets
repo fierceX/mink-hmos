@@ -12,6 +12,7 @@ import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import mink from 'libmink_mobile.so';
 
 const DOMAIN = 0x0000;
 const TAG = 'MinkAbility';
@@ -58,7 +59,13 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onBackground');
-    this.startKeepAlive();
+    // 只有真有会话在跑时才申请长时任务：空转的后台保活会被系统判为滥用，
+    // 也会让通知栏一直挂着“正在运行”。
+    if (mink.hasRunningSessions()) {
+      this.startKeepAlive();
+    } else {
+      this.stopKeepAlive();
+    }
   }
 
   /**

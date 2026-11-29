@@ -1,17 +1,15 @@
 //! 鸿蒙 app 的嵌入式 mink 运行时（NAPI 边界）。
 //!
-//! 会话注册表与运行时来自 `mink-server` 的 `session` 模块（依赖时关闭了
-//! `web-api`，不带 axum 与前端资产）。ArkTS 侧通过本模块导出的函数驱动
-//! 多会话，并以回调接收已序列化的事件 JSON——不经过 HTTP 或 SSE。
+//! 会话注册表与运行时来自 `mink-server` 的 `session` 模块；`web-api`
+//! feature 打开后，同一进程还对外提供 loopback HTTP 服务，供 ArkWeb 里的
+//! Web 工作台使用。ArkTS 侧只负责初始化与取端口。
 //!
 //! 线程模型：宿主进程里只有一个多线程 tokio 运行时。所有异步操作都用
-//! `block_on` 在该运行时上推进，事件转发用 `spawn` 提交到同一运行时，因此
-//! 会话层内部的 `tokio::spawn` 始终能看到反应器。
+//! `block_on` 在该运行时上推进，因此会话层内部的 `tokio::spawn` 始终能
+//! 看到反应器。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use napi::bindgen_prelude::{Error, Result};
 use napi_derive::napi;
@@ -26,22 +24,6 @@ use mink_server::session::registry::Registry;
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REGISTRY: OnceLock<Arc<Registry>> = OnceLock::new();
 static HOME: OnceLock<PathBuf> = OnceLock::new();
-static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
-/// 每个会话的事件缓冲。宿主用 `drain_events` 拉取，避免从 tokio 线程直接
-/// 调用 JS 回调（鸿蒙上 `napi_call_function` 跨线程会崩溃）。
-type EventQueue = Arc<Mutex<Vec<String>>>;
-static EVENT_BUFFERS: OnceLock<Mutex<HashMap<String, EventQueue>>> = OnceLock::new();
-const MAX_BUFFERED_EVENTS: usize = 512;
-
-fn event_buffer(session_id: &str) -> EventQueue {
-    let map = EVENT_BUFFERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        map.entry(session_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(Vec::new()))),
-    )
-}
-
 fn rt() -> Result<&'static tokio::runtime::Runtime> {
     RUNTIME
         .get()
@@ -244,106 +226,14 @@ pub fn start_server() -> Result<u32> {
     Ok(port as u32)
 }
 
-/// 新建会话后返回的定位信息：`project_key` 是后续所有调用的工作区标识。
-#[napi(object)]
-pub struct SessionHandle {
-    pub id: String,
-    pub project_key: String,
-    pub title: Option<String>,
-}
-
+/// 是否有会话正在执行一轮。ArkTS 在切后台时据此决定是否申请长时任务：
+/// 空转的后台保活既费电，也会被系统判为滥用。
 #[napi]
-pub fn create_session(name: String, cwd: String) -> Result<SessionHandle> {
-    let summary = rt()?
-        .block_on(registry()?.create(&name, Path::new(&cwd)))
-        .map_err(|error| Error::from_reason(error.to_string()))?;
-    Ok(SessionHandle {
-        id: summary.id,
-        project_key: summary.project_key,
-        title: summary.title,
-    })
-}
-
-#[napi]
-pub fn open_session(id: String, project_key: String) -> Result<()> {
-    rt()?
-        .block_on(registry()?.open(&id, Some(&project_key)))
-        .map_err(|error| Error::from_reason(error.to_string()))
-}
-
-#[napi]
-pub fn close_session(id: String, project_key: String) -> Result<()> {
-    rt()?
-        .block_on(registry()?.close(&id, Some(&project_key)))
-        .map_err(|error| Error::from_reason(error.to_string()))
-}
-
-/// 投递一条人类输入。`request_id` 由本层生成，保证重放不重复入队。
-#[napi]
-pub fn submit_turn(session_id: String, project_key: String, text: String) -> Result<()> {
-    let text = text.trim().to_string();
-    if text.is_empty() {
-        return Err(Error::from_reason("input must not be empty"));
-    }
-    let input = mink::runtime::HumanInput {
-        request_id: next_request_id(),
-        text,
-        target_turn_id: None,
-        attachment_ids: Vec::new(),
-    };
-    // `submit` 内部会 `tokio::spawn` 驱动 turn。ArkTS 主线程没有 tokio
-    // 上下文，直接调用会 panic；enter() 只设置线程上下文，不阻塞。
-    let runtime = rt()?;
-    let _guard = runtime.enter();
-    registry()?
-        .submit_input(&session_id, Some(&project_key), input, None)
-        .map_err(|error| Error::from_reason(error.to_string()))?;
-    Ok(())
-}
-
-#[napi]
-pub fn interrupt(session_id: String, project_key: String) -> Result<()> {
-    let runtime = rt()?;
-    let _guard = runtime.enter();
-    registry()?
-        .interrupt(&session_id, Some(&project_key))
-        .map_err(|error| Error::from_reason(error.to_string()))
-}
-
-/// 开始缓存会话事件。事件在 native 侧排队，宿主通过 `drain_events` 拉取。
-#[napi]
-pub fn subscribe_events(session_id: String, project_key: String) -> Result<()> {
-    let runtime = registry()?
-        .active_runtime(&session_id, Some(&project_key))
-        .map_err(|error| Error::from_reason(error.to_string()))?
-        .ok_or_else(|| Error::from_reason(format!("session {session_id} is not open")))?;
-    let mut receiver = runtime.event_receiver();
-    let buffer = event_buffer(&session_id);
-    rt()?.spawn(async move {
-        loop {
-            match receiver.recv().await {
-                Ok(event) => {
-                    let mut queue = buffer.lock().unwrap_or_else(|e| e.into_inner());
-                    if queue.len() >= MAX_BUFFERED_EVENTS {
-                        queue.remove(0);
-                    }
-                    queue.push(event.payload.to_string());
-                }
-                // 慢消费者丢帧后继续跟随，不终止订阅。
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-    Ok(())
-}
-
-/// 取走并清空已缓存的事件（按产生顺序）。宿主用定时器拉取。
-#[napi]
-pub fn drain_events(session_id: String) -> Vec<String> {
-    let buffer = event_buffer(&session_id);
-    let mut queue = buffer.lock().unwrap_or_else(|e| e.into_inner());
-    std::mem::take(&mut *queue)
+pub fn has_running_sessions() -> bool {
+    REGISTRY
+        .get()
+        .map(|registry| registry.has_running_sessions())
+        .unwrap_or(false)
 }
 
 /// 库版本，供宿主在设置页展示。
@@ -368,15 +258,6 @@ pub fn probe_native_python(stdlib_zip: String) -> Result<String> {
 #[cfg(not(target_env = "ohos"))]
 pub fn probe_native_python(_stdlib_zip: String) -> Result<String> {
     Ok("native python is only available on ohos".to_string())
-}
-
-fn next_request_id() -> String {
-    let seq = REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis())
-        .unwrap_or(0);
-    format!("mobile-{millis}-{seq}")
 }
 
 /// 鸿蒙的 native 模块注册走 `napi_module_register` + `napi_module`，而

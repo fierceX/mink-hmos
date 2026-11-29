@@ -6,10 +6,11 @@
  * 运行时实况。后者没法在 Web 层表达（桌面端根本不存在这些概念）。
  */
 import { common } from '@kit.AbilityKit';
-import { abilityAccessCtrl, Permissions } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, Permissions } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import router from '@ohos.router';
+import mink from 'libmink_mobile.so';
 
 /** 公开下载目录的固定挂载点；可写性以探测结果为准。 */
 const DOWNLOAD_ROOT = '/storage/Users/currentUser/Download';
@@ -84,6 +85,28 @@ struct AppSettingsPage {
     this.sandboxRoot = `${home}/workspace`;
     const settings = loadAppSettings(home);
     this.workspaceRoot = settings.workspace_root;
+    // 重新进入页面时回查真实授权状态：只靠内存标志会把“已授权”显示成未授权。
+    this.refreshDownloadState();
+  }
+
+  /** 回查下载目录权限，并在已授权时做一次真实可写探测。 */
+  private refreshDownloadState(): void {
+    try {
+      const manager = abilityAccessCtrl.createAtManager();
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
+      );
+      const status = manager.checkAccessTokenSync(
+        info.appInfo.accessTokenId,
+        'ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY' as Permissions
+      );
+      this.downloadGranted =
+        status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED &&
+        probeWritable(`${DOWNLOAD_ROOT}/mink`);
+    } catch (e) {
+      console.info(`[mink-app] check download permission failed: ${(e as BusinessError).message}`);
+      this.downloadGranted = false;
+    }
   }
 
   /** 申请下载目录权限：授权后立刻做一次可写探测，结果写回界面。 */
@@ -200,7 +223,7 @@ struct AppSettingsPage {
       }
 
       Blank()
-      Text(`Mink ${''}`).fontSize(11).fontColor('#AAA')
+      Text(`Mink ${mink.version()}`).fontSize(11).fontColor('#AAA')
     }
     .width('100%')
     .height('100%')

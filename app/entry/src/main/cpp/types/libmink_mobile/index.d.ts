@@ -1,23 +1,19 @@
-export interface SessionHandle {
-  id: string;
-  projectKey: string;
-  title?: string;
-}
-
+/**
+ * 嵌入式 mink 运行时的 NAPI 表面。
+ *
+ * 会话操作一律走 loopback HTTP（Web 工作台与 ArkTS 用的是同一套 API），
+ * 这里只保留启动与自检所需的入口。
+ */
 export const init: (
   home: string,
   model: string,
   maxRunning: number,
-  pythonStdlibZip?: string,
-  iecSocket?: string
+  pythonStdlibZip: string | null,
+  iecSocket: string | null,
 ) => void;
+
 export const startServer: () => number;
 export const probeNativePython: (stdlibZip: string) => string;
-export const createSession: (name: string, cwd: string) => SessionHandle;
-export const openSession: (id: string, projectKey: string) => void;
-export const closeSession: (id: string, projectKey: string) => void;
-export const submitTurn: (sessionId: string, projectKey: string, text: string) => void;
-export const interrupt: (sessionId: string, projectKey: string) => void;
-export const subscribeEvents: (sessionId: string, projectKey: string) => void;
-export const drainEvents: (sessionId: string) => string[];
+/** 是否有会话正在执行一轮；切后台时据此决定是否申请长时任务。 */
+export const hasRunningSessions: () => boolean;
 export const version: () => string;

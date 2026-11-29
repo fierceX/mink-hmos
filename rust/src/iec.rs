@@ -19,7 +19,7 @@
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOCK_HDR_LEN: usize = 16;
 const SOCK_VERSION: u16 = 1;
@@ -66,8 +66,8 @@ impl IecClient {
         // fd_count 与 target 表对不上（参考实现同样是三条独立管道）。
         let (out_r, out_w) = pipe()?;
         let (err_r, err_w) = pipe()?;
-        let mut out_r = std::fs::File::from(out_r);
-        let mut err_r = std::fs::File::from(err_r);
+        let out_r = std::fs::File::from(out_r);
+        let err_r = std::fs::File::from(err_r);
 
         let mut stream = UnixStream::connect(&self.socket)?;
         stream.set_read_timeout(Some(timeout))?;
@@ -115,15 +115,53 @@ impl IecClient {
         drop(out_w);
         drop(err_w);
 
-        // 两个管道分别读，避免一边写满把子进程堵死。
-        let out_reader = std::thread::spawn(move || read_capped(&mut out_r, max_output));
-        let err_reader = std::thread::spawn(move || read_capped(&mut err_r, max_output / 4));
-        let (out_bytes, out_trunc) = out_reader
-            .join()
-            .map_err(|_| io::Error::other("stdout reader panicked"))?;
-        let (err_bytes, err_trunc) = err_reader
-            .join()
-            .map_err(|_| io::Error::other("stderr reader panicked"))?;
+        // 两个管道分别读，避免一边写满把子进程堵死。读线程用通道回传：
+        // 先 join 会把“命令卡死”变成永久阻塞——子进程不退出就不会关闭
+        // stdout/stderr 写端，读线程永远等不到 EOF。
+        let (tx, rx) = std::sync::mpsc::channel::<(u8, Vec<u8>, bool, bool)>();
+        let out_tx = tx.clone();
+        std::thread::spawn(move || read_stream(out_r, max_output, 0, out_tx));
+        std::thread::spawn(move || read_stream(err_r, max_output / 4, 1, tx));
+
+        // 进程是否结束由控制通道确认（socket 上已有读写超时）。超时说明
+        // 命令没结束：直接报错，不再等输出，否则又是一次无限阻塞。
+        let exit_code = self.wait(&mut stream, pid).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("command did not finish within the timeout: {error}"),
+            )
+        })?;
+
+        // 进程退出后再给输出一个有界收尾窗口：`cmd &` 之类的后台子进程会
+        // 继承并长期持有管道写端，不能无限等。
+        let drain_deadline = Instant::now() + Duration::from_secs(1);
+        let mut out_bytes = Vec::new();
+        let mut err_bytes = Vec::new();
+        let mut out_trunc = false;
+        let mut err_trunc = false;
+        let mut done = [false; 2];
+        while !(done[0] && done[1]) {
+            let Some(remaining) = drain_deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match rx.recv_timeout(remaining) {
+                Ok((0, chunk, finished, truncated)) => {
+                    out_bytes.extend_from_slice(&chunk);
+                    out_trunc |= truncated;
+                    if finished {
+                        done[0] = true;
+                    }
+                }
+                Ok((_, chunk, finished, truncated)) => {
+                    err_bytes.extend_from_slice(&chunk);
+                    err_trunc |= truncated;
+                    if finished {
+                        done[1] = true;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
         let mut collected = out_bytes;
         if !err_bytes.is_empty() {
             if !collected.is_empty() && !collected.ends_with(b"\n") {
@@ -133,7 +171,6 @@ impl IecClient {
         }
         let truncated = out_trunc || err_trunc;
 
-        let exit_code = self.wait(&mut stream, pid).unwrap_or(-1);
         Ok(ShellOutcome {
             output: String::from_utf8_lossy(&collected).into_owned(),
             exit_code,
@@ -159,23 +196,30 @@ impl IecClient {
     }
 }
 
-/// 读到 EOF，最多保留 `cap` 字节。
-fn read_capped(reader: &mut std::fs::File, cap: usize) -> (Vec<u8>, bool) {
-    let mut collected = Vec::new();
+/// 流式读取一个管道：每读到一段就立刻发给宿主线程。
+///
+/// 不能只在 EOF 时一次性回传——后台子进程（`cmd &`）会继承写端并长期持有，
+/// 等 EOF 会把“命令已结束”变成“永远拿不到输出”。
+fn read_stream(
+    mut reader: std::fs::File,
+    cap: usize,
+    stream: u8,
+    tx: std::sync::mpsc::Sender<(u8, Vec<u8>, bool, bool)>,
+) {
+    let mut kept = 0usize;
     let mut truncated = false;
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                if collected.len() < cap {
-                    let room = cap - collected.len();
-                    let take = room.min(n);
-                    collected.extend_from_slice(&chunk[..take]);
-                    if take < n {
-                        truncated = true;
-                    }
-                } else {
+                let room = cap.saturating_sub(kept);
+                let take = room.min(n);
+                if take > 0 {
+                    kept += take;
+                    let _ = tx.send((stream, chunk[..take].to_vec(), false, false));
+                }
+                if take < n {
                     truncated = true;
                 }
             }
@@ -183,9 +227,9 @@ fn read_capped(reader: &mut std::fs::File, cap: usize) -> (Vec<u8>, bool) {
             Err(_) => break,
         }
     }
-    (collected, truncated)
+    // 终帧带上截断标志；宿主据此告诉模型输出被限制过。
+    let _ = tx.send((stream, Vec::new(), true, truncated));
 }
-
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: `fds` 是两个合法 `int` 的数组，pipe(2) 成功时填入两个 fd。
