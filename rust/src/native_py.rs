@@ -623,15 +623,18 @@ impl PtcRuntime for NativePythonPtcRuntime {
             )
             .await;
 
-            // 每次执行的 bootstrap 源码与错误落盘都是临时文件，结束后删掉：
-            // 否则工作区会被 `.mink-bootstrap-*` 堆满。
+            // bootstrap 写完终帧就退出；给它一点收尾时间。
+            let outcome =
+                tokio::time::timeout(std::time::Duration::from_millis(500), done_rx).await;
+
+            // 先等子线程收尾再删临时文件：控制通道先断时子线程可能还没读完
+            // `bootstrap-error-*.txt`，提前删会把诊断信息吞掉。
+            // 每次执行的源码与错误落盘都是临时文件，不删会让工作区被
+            // `.mink-bootstrap-*` 堆满。
             let _ = std::fs::remove_file(&bootstrap_file);
             let _ = std::fs::remove_file(&error_path);
 
-            // bootstrap 写完终帧就退出；给它一点收尾时间。
-            if let Ok(Ok(Err(error))) =
-                tokio::time::timeout(std::time::Duration::from_millis(500), done_rx).await
-            {
+            if let Ok(Ok(Err(error))) = outcome {
                 return Ok(PtcRunResult {
                     output: Vec::new(),
                     output_truncated: false,
