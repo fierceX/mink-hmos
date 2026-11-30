@@ -268,6 +268,15 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// 校验一份 `.minkrc` 文本：空串表示通过，否则返回解析错误。
+#[napi]
+pub fn validate_config(text: String) -> String {
+    match mink::config_file::parse_config_file(&text) {
+        Ok(_) => String::new(),
+        Err(error) => format!("{error:#}"),
+    }
+}
+
 /// 原生 CPython：解释器编成随包签名的 `.so`，在应用进程内直接跑。
 ///
 /// 不需要 JIT、不需要可执行页、也不需要 `execve`——这是受限平台上最直接

@@ -6,7 +6,7 @@
  *  2. 进入后台时申请**长时任务**——agent 一轮可能跑几分钟（LLM 流式、
  *     长命令、Python 计算），不申请的话熄屏/切后台会被系统回收。
  */
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, ConfigurationConstant, UIAbility, Want, appRecovery } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -23,6 +23,17 @@ export default class EntryAbility extends UIAbility {
   private keepAlive = false;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    // 配置导入后需要重启进程才能重新读取 .minkrc；appRecovery 是 HarmonyOS
+    // 提供的进程内重启入口，必须先启用。
+    try {
+      appRecovery.enableAppRecovery(
+        appRecovery.RestartFlag.ALWAYS_RESTART,
+        appRecovery.SaveOccasionFlag.SAVE_WHEN_ERROR,
+        appRecovery.SaveModeFlag.SAVE_WITH_FILE,
+      );
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'enableAppRecovery failed: %{public}s', JSON.stringify(error));
+    }
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {

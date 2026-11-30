@@ -7,6 +7,7 @@
  * 公共下载目录选项已移除：`READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限，
  * 上架版本不申请 ACL，工作区固定在本应用沙箱内。
  */
+import { appRecovery, common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
@@ -131,6 +132,12 @@ struct AppSettingsPage {
         this.notice = '文件为空，未导入';
         return;
       }
+      // 先用与运行时相同的解析器校验，避免保存一份坏配置后重启失败。
+      const problem = mink.validateConfig(text);
+      if (problem !== '') {
+        this.notice = `配置格式错误：${problem}`;
+        return;
+      }
       const home = getContext(this).filesDir;
       const configHome = `${home}/home`;
       if (!fileIo.accessSync(configHome)) {
@@ -149,7 +156,21 @@ struct AppSettingsPage {
       }
       fileIo.renameSync(staged, target);
       this.loadConfig();
-      this.notice = '已导入到用户配置；重启应用后生效';
+      this.notice = '导入成功，正在重启应用…';
+      // 配置在 init() 时读取；不重启会继续用旧配置，首轮对话被拒。
+      setTimeout(() => {
+        try {
+          appRecovery.restartApp();
+        } catch (e) {
+          console.info(`[mink-app] restart failed: ${(e as BusinessError).message}`);
+          // 自动重启不可用时退回退出；用户重新打开即加载新配置。
+          try {
+            (getContext(this) as common.UIAbilityContext).terminateSelf();
+          } catch (inner) {
+            console.info(`[mink-app] terminate failed: ${(inner as BusinessError).message}`);
+          }
+        }
+      }, 900);
     } catch (e) {
       this.notice = `导入失败：${(e as BusinessError).message}`;
     }

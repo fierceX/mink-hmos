@@ -17,3 +17,5 @@ export const probeNativePython: (stdlibZip: string) => string;
 /** 是否有会话正在执行一轮；切后台时据此决定是否申请长时任务。 */
 export const hasRunningSessions: () => boolean;
 export const version: () => string;
+/** 校验 `.minkrc` 文本；空串表示通过，否则为解析错误。 */
+export const validateConfig: (text: string) => string;
