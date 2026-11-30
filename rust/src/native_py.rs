@@ -614,7 +614,7 @@ impl PtcRuntime for NativePythonPtcRuntime {
             let host = tokio::net::UnixStream::from_std(host_end)
                 .map_err(|error| anyhow::anyhow!("cannot wrap PTC control socket: {error}"))?;
             let (read_half, write_half) = host.into_split();
-            let mut result = drive_bootstrap(
+            let result = drive_bootstrap(
                 &self.config,
                 &spec,
                 &dispatcher,

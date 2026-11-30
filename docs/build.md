@@ -92,15 +92,15 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ```toml
 [dependencies]
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", rev = "<commit>", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", rev = "<commit>", features = ["web-api"] }
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", features = ["web-api"] }
 
 [patch."https://github.com/fierceX/mink.git"]
 mink-core   = { path = "../../mink/crates/mink-core" }
 mink-server = { path = "../../mink/crates/mink-server" }
 ```
 
-- **CI / 他人构建**：靠 `rev` 从 GitHub 取源码。
+- **CI / 他人构建**：靠 `tag = "v0.11.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
 - **本地开发**：`[patch]` 指回同级目录的 `mink`，改 mink 立即生效；`rev` 只用于锁定。
 
 升级 mink 后要同步两处：`rev` 改成新提交，并确认 `[patch]` 路径仍指向正确的 checkout。

@@ -1,6 +1,6 @@
 [package]
 name = "mink-mobile"
-version = "0.11.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Embedded mink runtime for the HarmonyOS app: session layer with the web UI served over loopback HTTP"
@@ -14,9 +14,10 @@ crate-type = ["cdylib"]
 [dependencies]
 # `mink-server` 不在 crates.io，`mink-core` 的移动端接入面（ShellBackend /
 # PythonBackend / drive_bootstrap）也还没发版，所以两个都从仓库取源码。
-# 本地开发用下方 `[patch]` 覆盖成路径依赖，改 mink 立即生效。
-mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", rev = "4d383f0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", rev = "4d383f0", features = ["web-api"] }
+# 固定到 mink v0.11.0 这个已发布 tag；本地开发用下方 `[patch]` 覆盖成路径
+# 依赖，改 mink 立即生效。
+mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", features = ["web-api"] }
 
 axum = "0.8"
 ctor = "0.2"

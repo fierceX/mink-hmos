@@ -7,6 +7,7 @@
   ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
   ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
   ![Runtime](https://img.shields.io/badge/runtime-mink%200.11.0-6E56CF)
+  ![Version](https://img.shields.io/badge/version-0.1.0-1A7F4E)
   ![Status](https://img.shields.io/badge/status-preview-FF8A3D)
   ![License](https://img.shields.io/badge/license-MIT-2EA043)
 
@@ -113,7 +114,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 依赖与资产
 
-- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 用 `rev` 锁定提交，本地开发用 `[patch]` 指回同级目录。
+- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.11.0"`，本地开发用 `[patch]` 指回同级目录。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **`rawfile/minkrc` 不入库**（含 api_key）；构建前从 `examples/minkrc.example` 复制并填密钥。它在首次启动时被播种到 `<filesDir>/home/.minkrc`，之后不再覆盖。
 
@@ -127,7 +128,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 217 MB。
 - 视觉模型清单以 `.minkrc` 的 `[provider] vision_models` 为准（也支持 `MINK_VISION_MODELS`）；未声明时用移动端默认的 4 个 DeepSeek 模型。
-- 仓库尚未配置远端与 CI；移动端 `rev` 依赖 mink 仓库先推送。
+- 仓库尚未配置 CI；`tag = "v0.11.0"` 依赖 mink 仓库的 tag 已推送。
 
 ## 文档
 
