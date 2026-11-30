@@ -12,7 +12,7 @@
 ┌───────────────────────────────────────────────────────────┐
 │ ArkTS（UIAbility / 三个 Page）                              │
 │   Index.ets         ArkWeb 宿主 + window.minkNative 桥      │
-│   AppSettings.ets   工作区根 / 下载目录权限                   │
+│   AppSettings.ets   工作区位置与版本信息                       │
 │   WorkspaceFiles.ets 目录树（系统打开 / 分享）                │
 ├───────────────────────────────────────────────────────────┤
 │ ArkWeb（Chromium）                                          │
@@ -91,7 +91,7 @@ Web 工作台 ── POST /api/sessions/{id}/turn ──► mink-server
 | 归属 | 内容 | 为什么 |
 |---|---|---|
 | Web（`apps/web`） | 模型 / 端点 / api_key / 工具开关 | 跨端一致，桌面端也用 |
-| 原生（`AppSettings.ets`） | 工作区根目录、下载目录权限、运行时实况 | 平台能力，Web 层无法表达 |
+| 原生（`AppSettings.ets`） | 工作区位置、版本信息 | 平台能力，Web 层无法表达 |
 
 连接方式是 ArkWeb 的 `javaScriptProxy`：宿主注入 `window.minkNative`，web 侧按存在性条件渲染入口。
 

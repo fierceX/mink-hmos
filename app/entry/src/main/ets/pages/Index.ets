@@ -5,7 +5,6 @@ import { fileIo } from '@kit.CoreFileKit';
 import { BusinessError, zlib } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import router from '@ohos.router';
-import { abilityAccessCtrl, bundleManager, Permissions } from '@kit.AbilityKit';
 import { appSettingsPath, loadAppSettings } from './AppSettings';
 
 /**
@@ -23,6 +22,10 @@ class MinkBridge {
   getWorkspaceRoot(): string {
     const home = this.home();
     const configured = loadAppSettings(home).workspace_root;
+    // 下载目录工作区已下线：旧设置若指向公共下载目录，回落到沙箱。
+    if (configured !== null && configured.startsWith('/storage/Users/currentUser/Download')) {
+      return `${home}/workspace`;
+    }
     return configured ?? `${home}/workspace`;
   }
 
@@ -172,41 +175,29 @@ struct Index {
   }
 
   /**
-   * 申请下载目录读写权限，并探测该目录是否真的可写。
-   *
-   * 手机端没有方便的文件管理器，把工作区放到公共下载目录后，用户能在系统
-   * 文件应用里直接看到并往进放素材。受限权限：用户拒绝时安静降级，沙箱内
-   * 工作区仍然可用。
+   * 首次启动时给工作区放一个示例目录，避免文件页一片空白。
+   * 只在缺失时补建，用户删掉后不会每次启动都复活。
    */
-  private async ensureDownloadWorkspace(): Promise<void> {
-    const permission: Permissions = 'ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY';
+  private seedWorkspace(workspace: string): void {
     try {
-      const context = getContext(this) as common.UIAbilityContext;
-      const token = abilityAccessCtrl.createAtManager();
-      const status = await token.requestPermissionsFromUser(context, [permission]);
-      const granted = status.authResults.length > 0 && status.authResults[0] === 0;
-      if (!granted) {
-        console.info('[mink-app] download dir permission denied; keeping sandbox workspace');
-        return;
+      const demo = `${workspace}/hello`;
+      if (!fileIo.accessSync(demo)) {
+        fileIo.mkdirSync(demo, true);
       }
-      const dir = `${(context.applicationInfo as bundleManager.ApplicationInfo).name}`;
-      // 公开下载目录的固定挂载点；真正的可写探测比版本判断可靠。
-      const download = '/storage/Users/currentUser/Download';
-      try {
-        const probe = `${download}/.mink-probe`;
-        const f = fileIo.openSync(
-          probe,
+      const readme = `${demo}/README.md`;
+      if (!fileIo.accessSync(readme)) {
+        const file = fileIo.openSync(
+          readme,
           fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
         );
-        fileIo.writeSync(f.fd, 'ok');
-        fileIo.closeSync(f);
-        fileIo.unlinkSync(probe);
-        console.info(`[mink-app] download workspace writable: ${download} (${dir})`);
-      } catch (e) {
-        console.info(`[mink-app] download dir not writable: ${(e as BusinessError).message}`);
+        fileIo.writeSync(
+          file.fd,
+          '# 欢迎使用 Mink\n\n这是一个示例文件夹，可以直接删除。\n\n试着让 agent：读取 hello/README.md，改写成一段产品介绍。\n'
+        );
+        fileIo.closeSync(file);
       }
     } catch (e) {
-      console.info(`[mink-app] permission request failed: ${(e as BusinessError).message}`);
+      console.info(`[mink-app] seed workspace skipped: ${(e as BusinessError).message}`);
     }
   }
 
@@ -219,8 +210,8 @@ struct Index {
       }
       this.importBundledConfig(home);
 
-      // 下载目录工作区：受限权限，用户拒绝时静默降级（沙箱内工作区仍可用）。
-      void this.ensureDownloadWorkspace();
+      // 首次启动放一个示例目录，避免刚装好文件页是空的。
+      this.seedWorkspace(workspace);
 
       // 原生 CPython：解释器随包（libpython3.12.so），运行时全套（标准库 /
       // 三方包 / C 扩展）释放到沙箱后作为 PYTHONPATH 交给 Rust 侧。

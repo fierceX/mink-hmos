@@ -53,6 +53,7 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | `RunCode`（PTC） | 同一解释器，经 `bootstrap.py` 控制通道 | 可用，支持 `await tools.X()` |
 | `Read` / `Write` / `Edit` / `Grep` / `Glob` / `Todo*` / `Plan*` | mink 内置 | 可用 |
 | 图片输入 | 附件上传 + `Read` 读图 | 可用，模型清单由配置决定 |
+| AI 标识 | 助手消息标注「AI 生成」 | 可用 |
 | `WebSearch` / `WebFetch` | DeepSeek `/v1/tools/` | 可用 |
 | 多工作区 | 每会话独立 `cwd` | 可用 |
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
@@ -101,7 +102,7 @@ rust/                 Rust 桥接层（cdylib，NAPI 边界）
 
 app/                  HarmonyOS 工程
   entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥
-  entry/src/main/ets/pages/AppSettings.ets     工作区根 / 下载目录权限
+  entry/src/main/ets/pages/AppSettings.ets     工作区位置与版本信息
   entry/src/main/ets/pages/WorkspaceFiles.ets  目录树（打开 / 分享）
   entry/src/main/ets/entryability/EntryAbility.ets  生命周期与长时任务
   entry/libs/arm64-v8a/                        随包原生库（LFS）
@@ -124,7 +125,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 限制：
 
-- `READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限，debug 签名下系统不弹授权框，下载目录工作区仅正式证书 + ACL 后可用。
+- 工作区固定在应用沙箱，不申请下载目录权限；素材用「上传文件」带入，产物通过系统分享导出。首次启动会创建 `hello/` 示例目录。
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 217 MB。
 - 视觉模型清单以 `.minkrc` 的 `[provider] vision_models` 为准（也支持 `MINK_VISION_MODELS`）；未声明时用移动端默认的 4 个 DeepSeek 模型。

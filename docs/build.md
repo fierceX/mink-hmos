@@ -85,7 +85,7 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 - `app/build-profile.json5` 含证书路径与口令，**已被 .gitignore 排除**；仓库里只有 `app/build-profile.example.json5` 模板。首次构建前按上面的步骤复制并填写（DevEco 的“自动签名”会直接写入该文件）。
 - 当前配置用 **debug 证书**（`build-profile.json5` 的 `signingConfigs`），可直接装真机。证书本身（`.cer` / `.p7b` / `.p12`）也在 `.gitignore` 里，只存在于本机 `~/.ohos/config`。
-- `ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限（system_basic）：debug 签名下系统不会弹授权框，设置页里下载目录选项保持禁用。要启用需要正式证书并在 AppGallery Connect 申请该权限的 ACL。
+- 上架版本不申请 `READ_WRITE_DOWNLOAD_DIRECTORY`（受限权限，system_basic）：工作区固定在本应用沙箱，设置页只展示位置与版本，不再提供下载目录选项。
 - `ohos.permission.KEEP_BACKGROUND_RUNNING` 与长时任务类型 `dataTransfer` 在 `module.json5` 声明；缺少 `backgroundModes` 时系统返回 `9800005`。
 
 ## 依赖 mink 的方式

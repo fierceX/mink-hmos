@@ -29,7 +29,6 @@
 | `Bash` 返回 `IEC exec failed: command did not finish…` | 命令超过 `timeout_secs`；子进程已被 `SIGKILL` | 拆小任务或显式传更大的 `timeout_secs` |
 | 后台一会儿进程就没了 | 没有会话在跑时不会申请长时任务 | 长任务执行期间切后台；深度保活策略尚未实现 |
 | 通知栏一直显示"正在运行" | 回到前台未释放（旧版本） | 升级到按 `hasRunningSessions` 申请/释放的版本 |
-| 设置页显示下载目录"未授权" | `READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限，debug 签名拿不到 | 使用沙箱工作区；正式证书 + ACL 后再启用 |
 | 系统返回键直接退回桌面 | 原生页缺少 `onBackPress`，或只查 `accessBackward()` 未调用 `backward()` | 升级到含返回键处理的版本 |
 | 文件页面列目录为空 | 目录选择器返回的是 `file://docs/...` URI，不能按路径拼接 | 升级到用 `FileUri.path` 还原路径的版本 |
 | 内存占用高（约 217 MB） | ArkWeb（Chromium）+ 双解释器常驻 | 已知限制；低端机可考虑混合方案（外壳原生 + 对话区 WebView） |
@@ -51,6 +50,5 @@ curl -s http://127.0.0.1:28500/api/version
 ## 已知未完成
 
 - 深度保活策略（当前只有 `DATA_TRANSFER` 长时任务）。
-- 下载目录工作区的正式签名与 ACL 申请。
 - `vision_models` 白名单改为可配置。
 - 原生设置页与文件页的排版打磨。
