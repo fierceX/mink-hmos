@@ -14,6 +14,9 @@ app/entry/oh_modules/
 app/entry/.preview/
 app/entry/.test/
 
+# 签名材料：含证书路径与口令，只保留模板（build-profile.example.json5）
+app/build-profile.json5
+
 # 签名材料（证书 / 密钥库）
 *.p12
 *.cer

@@ -26,6 +26,10 @@ cd ../mink/apps/web && npm ci && cd -
 # 配置：rawfile/minkrc 不入库（含 api_key）
 cp examples/minkrc.example app/entry/src/main/resources/rawfile/minkrc
 $EDITOR app/entry/src/main/resources/rawfile/minkrc
+
+# 签名：build-profile.json5 不入库（含证书路径与口令），用模板生成本机的
+cp app/build-profile.example.json5 app/build-profile.json5
+$EDITOR app/build-profile.json5    # 填入 DevEco 自动签名生成的证书路径与口令
 ```
 
 `minkrc` 在首次启动时被播种到 `<filesDir>/home/.minkrc`；之后改它不会覆盖设备上已有的配置。要改运行中的配置，用 Web 设置页（写入工作区层），或删掉 `<filesDir>/home/.minkrc` 后重启。
@@ -79,7 +83,8 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ## 签名与权限
 
-- 当前配置用 **debug 证书**（`build-profile.json5` 的 `signingConfigs`），可直接装真机。
+- `app/build-profile.json5` 含证书路径与口令，**已被 .gitignore 排除**；仓库里只有 `app/build-profile.example.json5` 模板。首次构建前按上面的步骤复制并填写（DevEco 的“自动签名”会直接写入该文件）。
+- 当前配置用 **debug 证书**（`build-profile.json5` 的 `signingConfigs`），可直接装真机。证书本身（`.cer` / `.p7b` / `.p12`）也在 `.gitignore` 里，只存在于本机 `~/.ohos/config`。
 - `ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限（system_basic）：debug 签名下系统不会弹授权框，设置页里下载目录选项保持禁用。要启用需要正式证书并在 AppGallery Connect 申请该权限的 ACL。
 - `ohos.permission.KEEP_BACKGROUND_RUNNING` 与长时任务类型 `dataTransfer` 在 `module.json5` 声明；缺少 `backgroundModes` 时系统返回 `9800005`。
 

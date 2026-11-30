@@ -1,0 +1,62 @@
+{
+  // 模板：复制为 build-profile.json5 后填入本机签名信息。
+  //
+  // build-profile.json5 已被 .gitignore 排除——它包含签名证书路径与密码
+  // （即便只是调试证书），不应进入版本历史。DevEco 的"自动签名"会直接
+  // 写入这个文件，首次构建前复制本模板再按需修改即可。
+  app: {
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          // 指向本机 ~/.ohos/config 下由 DevEco 生成的证书/Profile/密钥库。
+          certpath: '/path/to/.ohos/config/default_app.cer',
+          keyAlias: 'debugKey',
+          keyPassword: '<签名密钥口令>',
+          profile: '/path/to/.ohos/config/default_app.p7b',
+          signAlg: 'SHA256withECDSA',
+          storeFile: '/path/to/.ohos/config/default_app.p12',
+          storePassword: '<密钥库口令>',
+        },
+      },
+    ],
+    products: [
+      {
+        name: 'default',
+        signingConfig: 'default',
+        targetSdkVersion: '26.0.0',
+        compatibleSdkVersion: '26.0.0',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: true,
+          },
+        },
+      },
+    ],
+    buildModeSet: [
+      {
+        name: 'debug',
+      },
+      {
+        name: 'release',
+      },
+    ],
+  },
+  modules: [
+    {
+      name: 'entry',
+      srcPath: './entry',
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+  ],
+}
