@@ -55,6 +55,9 @@ pub fn init(
     let stdlib_zip = python_stdlib_zip.filter(|path| !path.trim().is_empty());
     // SAFETY: init() 在宿主启动阶段调用，此时没有其它线程读取环境变量。
     unsafe {
+        // 设备默认 locale 可能是 C/POSIX，模型与工具提示会偶发英文。
+        // 进程内固定为中文 UTF-8；Python 与 IEC fork 出的子进程都会继承。
+        std::env::set_var("LANG", "zh_CN.UTF-8");
         // 原生 CPython：解释器是随包签名的 .so，运行时目录由宿主解压后传入。
         std::env::set_var("MINK_PTC_BACKEND", "native_python");
         std::env::set_var(
