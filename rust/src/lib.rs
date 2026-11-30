@@ -326,6 +326,40 @@ pub fn restart_server() -> Result<u32> {
     start_server()
 }
 
+/// 热重载用户配置：重新读 `.minkrc`，只影响之后新建的会话。
+#[napi]
+pub fn reload_config() -> Result<()> {
+    let registry = registry()?;
+    registry
+        .reload_user_layer()
+        .map_err(|error| Error::from_reason(format!("reload config failed: {error}")))?;
+    let config_home = HOME
+        .get()
+        .ok_or_else(|| Error::from_reason("mink home not initialised"))?
+        .join("home");
+    let vision_models = if configured_vision_models(&config_home).is_some() {
+        None
+    } else {
+        Some(
+            [
+                "deepseek-flash",
+                "deepseek-v4-flash",
+                "deepseek-v4-pro",
+                "deepseek-v4-flash-vision-exp",
+            ]
+            .iter()
+            .map(|model| (*model).to_string())
+            .collect::<Vec<_>>(),
+        )
+    };
+    registry.merge_agent_layer(mink_server::session::agent_config::AgentConfig {
+        vision_models,
+        ..Default::default()
+    });
+    log_line("reload_config: done");
+    Ok(())
+}
+
 /// 启动 loopback HTTP 服务（REST + SSE + 嵌入的 Web UI），返回监听端口。
 ///
 /// 前端由 ArkWeb 加载 `http://127.0.0.1:<port>`。只绑回环地址；会话仍是本

@@ -21,3 +21,5 @@ export const version: () => string;
 export const validateConfig: (text: string) => string;
 /** 重启 loopback 服务（重新读取配置），返回端口（保持不变）。 */
 export const restartServer: () => number;
+/** 热重载用户配置；只影响之后新建的会话。 */
+export const reloadConfig: () => void;

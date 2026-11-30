@@ -155,11 +155,9 @@ struct AppSettingsPage {
       }
       fileIo.renameSync(staged, target);
       this.loadConfig();
-      // 配置在 server 启动时读取：重启 loopback 服务（端口不变）后刷新 WebView。
-      const port = mink.restartServer();
-      AppStorage.setOrCreate('minkReload', port);
-      this.notice = '配置已生效，正在重新加载工作台…';
-      setTimeout(() => { router.back(); }, 600);
+      // 热重载：不重启 server、不动 WebView，新会话直接读新配置。
+      mink.reloadConfig();
+      this.notice = '配置已更新；新会话生效';
     } catch (e) {
       this.notice = `导入失败：${(e as BusinessError).message}`;
     }

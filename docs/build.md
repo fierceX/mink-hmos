@@ -29,7 +29,7 @@ cp app/build-profile.example.json5 app/build-profile.json5
 $EDITOR app/build-profile.json5    # 填入 DevEco 自动签名生成的证书路径与口令
 ```
 
-应用不再随包播种 `.minkrc`：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`；导入不会在工作区生成 `.minkrc`。
+应用不再随包播种 `.minkrc`：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`；导入不会在工作区生成 `.minkrc`。导入成功后热重载配置：新会话立即生效，不重启应用或 HTTP 服务。
 
 模板里的 `[provider] vision_models` 决定哪些模型被声明为支持图片输入（留空数组表示禁用）；换视觉模型时改这一行，不必改代码。未声明该字段时使用移动端默认的 4 个 DeepSeek 模型。
 
