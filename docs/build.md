@@ -23,16 +23,13 @@ git lfs install && git lfs pull        # 345 个 LFS 文件，约 257 MB
 # mink 源码与前端依赖（[patch] 指向同级目录，build.rs 在 mink/apps/web 里跑 npm）
 cd ../mink/apps/web && npm ci && cd -
 
-# 配置：rawfile/minkrc 不入库（含 api_key）
-cp examples/minkrc.example app/entry/src/main/resources/rawfile/minkrc
-$EDITOR app/entry/src/main/resources/rawfile/minkrc
 
 # 签名：build-profile.json5 不入库（含证书路径与口令），用模板生成本机的
 cp app/build-profile.example.json5 app/build-profile.json5
 $EDITOR app/build-profile.json5    # 填入 DevEco 自动签名生成的证书路径与口令
 ```
 
-`minkrc` 在首次启动时被播种到 `<filesDir>/home/.minkrc`；之后改它不会覆盖设备上已有的配置。要改运行中的配置，用 Web 设置页（写入工作区层），或删掉 `<filesDir>/home/.minkrc` 后重启。
+应用不再随包播种 `.minkrc`：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`；导入不会在工作区生成 `.minkrc`。
 
 模板里的 `[provider] vision_models` 决定哪些模型被声明为支持图片输入（留空数组表示禁用）；换视觉模型时改这一行，不必改代码。未声明该字段时使用移动端默认的 4 个 DeepSeek 模型。
 
@@ -147,8 +144,7 @@ app/entry/build/default/outputs/default/entry-default-signed.hap
 `00308018`；脚本在构建后自动恢复原 `build-profile.json5`，日常 `make build`
 仍用调试证书。
 
-**发布包不得包含 `rawfile/minkrc`**（含真实 api_key）：脚本检测到该文件会直接中止。
-打包前把它移走，签完再放回；首次启动没有播种配置时应用仍可运行，模型在 Web 设置页填写。
+**发布包不包含配置**：`rawfile/minkrc` 已移除，脚本仍会在检测到该文件时中止，防止误放回。
 
 **权限**：首版不声明 `READ_WRITE_DOWNLOAD_DIRECTORY`（受限权限，发布 Profile 的
 ACL 为空时会导致签名/安装失败）。工作区限定在沙箱，文件通过系统分享导出；

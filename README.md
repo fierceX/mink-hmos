@@ -77,8 +77,6 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 ```bash
 git lfs install && git lfs pull          # 原生库与 Python 运行时走 LFS
 
-cp examples/minkrc.example app/entry/src/main/resources/rawfile/minkrc
-$EDITOR app/entry/src/main/resources/rawfile/minkrc     # 填入 api_key
 
 make so            # 只编 Rust 侧
 make sync          # 编译并把 libmink_mobile.so 复制进 app
@@ -117,7 +115,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 - **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.11.0"`，本地开发用 `[patch]` 指回同级目录。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
-- **`rawfile/minkrc` 不入库**（含 api_key）；构建前从 `examples/minkrc.example` 复制并填密钥。它在首次启动时被播种到 `<filesDir>/home/.minkrc`，之后不再覆盖。
+- **不随包提供 `.minkrc`**：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`，不会在工作区生成 `.minkrc`。
 
 ## 状态与限制
 

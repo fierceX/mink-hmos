@@ -64,39 +64,6 @@ struct Index {
   }
 
   /**
-   * 随包配置写到**用户级**位置（`<filesDir>/home/.minkrc`），而不是工作区。
-   *
-   * 桌面端 `load_user_layer` 读 `$MINK_HOME/.minkrc`；手机端由 Rust 侧把
-   * `MINK_HOME` 指到这个目录。这样新建的工作区不需要自带一份配置，
-   * api_key / base_url 自动继承；工作区自己的 `.minkrc` 仍可覆盖单项。
-   */
-  private importBundledConfig(home: string): void {
-    try {
-      const configHome = `${home}/home`;
-      if (!fileIo.accessSync(configHome)) {
-        fileIo.mkdirSync(configHome, true);
-      }
-      const target = `${configHome}/.minkrc`;
-      // 只做首次播种：用户改过（或 Web 设置页写过）的配置不能被每次启动
-      // 覆盖掉，否则 api_key / 端点会被随包模板还原。
-      if (fileIo.accessSync(target)) {
-        return;
-      }
-      const data = getContext(this).resourceManager.getRawFileContentSync('minkrc');
-      const file = fileIo.openSync(
-        target,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
-      );
-      fileIo.writeSync(file.fd, data.buffer as ArrayBuffer);
-      fileIo.closeSync(file);
-    } catch (e) {
-      console.info(`[mink-app] config import skipped: ${(e as BusinessError).message}`);
-    }
-  }
-
-
-
-  /**
    * 把随包的 Python 运行时释放到沙箱，返回 `PYTHONPATH`。
    *
    * - 标准库 / 三方纯 Python 包 / XlsxWriter 是 zip：zipimport 能直接用，复制即可。
@@ -208,8 +175,6 @@ struct Index {
       if (!fileIo.accessSync(workspace)) {
         fileIo.mkdirSync(workspace, true);
       }
-      this.importBundledConfig(home);
-
       // 首次启动放一个示例目录，避免刚装好文件页是空的。
       this.seedWorkspace(workspace);
 

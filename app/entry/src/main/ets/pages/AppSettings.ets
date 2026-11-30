@@ -7,7 +7,8 @@
  * 公共下载目录选项已移除：`READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限，
  * 上架版本不申请 ACL，工作区固定在本应用沙箱内。
  */
-import { fileIo } from '@kit.CoreFileKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import router from '@ohos.router';
 import mink from 'libmink_mobile.so';
@@ -54,6 +55,7 @@ function saveAppSettings(home: string, settings: AppSettings): void {
 @Component
 struct AppSettingsPage {
   @State sandboxRoot: string = '';
+  @State notice: string = '';
 
   aboutToAppear(): void {
     const home = getContext(this).filesDir;
@@ -66,6 +68,49 @@ struct AppSettingsPage {
       } catch (e) {
         console.info(`[mink-app] workspace migration failed: ${(e as BusinessError).message}`);
       }
+    }
+  }
+
+
+  /** 导入配置文件到用户层：不写当前工作区，避免在工作目录生成 `.minkrc`。 */
+  private async importConfig(): Promise<void> {
+    this.notice = '';
+    try {
+      const documentPicker = new picker.DocumentViewPicker(getContext(this));
+      const uris = await documentPicker.select({ maxSelectNumber: 1 });
+      if (uris.length === 0) {
+        return;
+      }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
+      const size = fileIo.statSync(file.fd).size;
+      const buffer = new ArrayBuffer(size);
+      fileIo.readSync(file.fd, buffer);
+      fileIo.closeSync(file);
+      const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buffer));
+      if (text.trim() === '') {
+        this.notice = '文件为空，未导入';
+        return;
+      }
+      const home = getContext(this).filesDir;
+      const configHome = `${home}/home`;
+      if (!fileIo.accessSync(configHome)) {
+        fileIo.mkdirSync(configHome, true);
+      }
+      const target = `${configHome}/.minkrc`;
+      const staged = `${target}.staged`;
+      const out = fileIo.openSync(
+        staged,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      fileIo.writeSync(out.fd, text);
+      fileIo.closeSync(out);
+      if (fileIo.accessSync(target)) {
+        fileIo.unlinkSync(target);
+      }
+      fileIo.renameSync(staged, target);
+      this.notice = '已导入到用户配置；重启应用后生效';
+    } catch (e) {
+      this.notice = `导入失败：${(e as BusinessError).message}`;
     }
   }
 
@@ -99,6 +144,19 @@ struct AppSettingsPage {
       .backgroundColor('#F5F5F5')
       .borderRadius(10)
       .alignItems(HorizontalAlign.Start)
+
+
+      Row({ space: 8 }) {
+        Button('导入配置文件')
+          .onClick(() => { void this.importConfig(); })
+      }.width('100%')
+
+      Text('配置写入用户层（home/.minkrc），不会在当前工作区生成 .minkrc。任意文本配置文件均可选择。')
+        .fontSize(11).fontColor('#888').width('100%')
+
+      if (this.notice !== '') {
+        Text(this.notice).fontSize(12).fontColor('#444').width('100%')
+      }
 
       Blank()
       Text(`Mink ${mink.version()}`).fontSize(11).fontColor('#AAA')
