@@ -99,7 +99,7 @@ AGENTS.md             面向贡献者/agent 的仓库契约
 - `READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限，debug 签名下系统不弹授权框，下载目录工作区仅正式证书 + ACL 后可用。
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 217 MB。
-- `vision_models` 在 `rust/src/lib.rs` 里写死 4 个 DeepSeek 模型；换成其他视觉模型时图片会被拦。
+- 视觉模型清单以 `.minkrc` 的 `[provider] vision_models` 为准（也支持 `MINK_VISION_MODELS`）；未声明时用移动端默认的 4 个 DeepSeek 模型。
 - 仓库尚未配置远端与 CI；移动端 `rev` 依赖 mink 仓库先推送。
 
 ## 文档

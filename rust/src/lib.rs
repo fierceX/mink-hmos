@@ -111,6 +111,8 @@ pub fn init(
         .build()
         .map_err(|error| Error::from_reason(format!("cannot start tokio runtime: {error}")))?;
     let _ = HOME.set(PathBuf::from(&home));
+    // `home` 随后会 move 进 Registry，这里先留下配置目录。
+    let config_home = PathBuf::from(&home).join("home");
     // 加载用户级配置（`MINK_HOME` 已在上面指向宿主写入的目录），
     // 这样新建工作区不用各自带一份 `.minkrc`。
     // 用户层配置读不出来时不要静默回退默认工具集（那会放开用户收紧过的
@@ -119,22 +121,31 @@ pub fn init(
         Registry::new_with_user_layer(PathBuf::from(home), model, max_running as usize).map_err(
             |error| Error::from_reason(format!("cannot load user configuration: {error}")),
         )?;
-    // 图片输入默认关闭；直接注入用户层，不依赖环境变量解析（`Registry::new`
-    // 用的是 `AgentConfig::default()`，不会去读进程环境）。
+    // 图片输入默认关闭；显式注入胜过配置文件与环境变量，否则上传图片 400、
+    // `Read` 也不会读图。
     //
-    // `vision_models` 决定哪些模型被声明为 image-capable；不列出来的时候
-    // 即使 `image_input` 是 `OpenAiChatImageUrl`，`limits()` 也会返回 `None`。
-    // 当前端点是视觉模型，所以把已知的模型名都列上。
-    let layer = mink_server::session::agent_config::AgentConfig {
-        vision_models: Some(vec![
-            "deepseek-flash".to_string(),
-            "deepseek-v4-flash".to_string(),
-            "deepseek-v4-pro".to_string(),
-            "deepseek-v4-flash-vision-exp".to_string(),
-        ]),
-        ..Default::default()
+    // 视觉模型清单以 `[provider] vision_models`（`.minkrc`）为准：这里只在
+    // **未声明**时补一份默认值，避免旧安装（播种过的配置里没有该字段）升级
+    // 后图片能力意外失效；用户写了就原样生效。
+    let vision_models = if configured_vision_models(&config_home).is_some() {
+        None
+    } else {
+        Some(
+            [
+                "deepseek-flash",
+                "deepseek-v4-flash",
+                "deepseek-v4-pro",
+                "deepseek-v4-flash-vision-exp",
+            ]
+            .iter()
+            .map(|model| (*model).to_string())
+            .collect::<Vec<_>>(),
+        )
     };
-    registry = registry.with_agent_layer(layer);
+    registry = registry.with_agent_layer(mink_server::session::agent_config::AgentConfig {
+        vision_models,
+        ..Default::default()
+    });
     // 图片输入默认关闭（`Config.image_input` 为 `None`）；显式注入胜过
     // 配置文件与环境变量，否则上传图片 400、`Read` 也不会读图。
     registry = registry.with_image_input(mink::runtime::ImageInputCapability::OpenAiChatImageUrl(
@@ -162,6 +173,18 @@ pub fn init(
     let _ = RUNTIME.set(runtime);
     let _ = REGISTRY.set(Arc::new(registry));
     Ok(())
+}
+
+/// 用户层 `.minkrc` 里是否显式声明了 `[provider] vision_models`。
+///
+/// 返回 `Some` 表示用户已给出清单（可能为空，表示禁用图片），此时不得用
+/// 默认值覆盖；解析失败交给 `Registry::new_with_user_layer` 报错，这里只
+/// 负责"有没有"。
+fn configured_vision_models(config_home: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(config_home.join(".minkrc")).ok()?;
+    mink::config_file::parse_config_file(&text)
+        .ok()
+        .and_then(|file| file.provider.vision_models)
 }
 
 /// 解析默认工作区根：原生应用设置里的 `workspace_root`，否则沙箱内 `workspace`。

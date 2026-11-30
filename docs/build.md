@@ -30,6 +30,8 @@ $EDITOR app/entry/src/main/resources/rawfile/minkrc
 
 `minkrc` 在首次启动时被播种到 `<filesDir>/home/.minkrc`；之后改它不会覆盖设备上已有的配置。要改运行中的配置，用 Web 设置页（写入工作区层），或删掉 `<filesDir>/home/.minkrc` 后重启。
 
+模板里的 `[provider] vision_models` 决定哪些模型被声明为支持图片输入（留空数组表示禁用）；换视觉模型时改这一行，不必改代码。未声明该字段时使用移动端默认的 4 个 DeepSeek 模型。
+
 ## 构建
 
 ```bash

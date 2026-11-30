@@ -23,7 +23,7 @@
 | 应用启动后没有监听端口 | `init` 失败（配置解析、目录权限），或 Ability 只是 preload 进程 | 看 `hilog -x | grep JSAPP`；确认 `<filesDir>/home/.minkrc` 合法；`aa start -b com.fiercex.mink -a EntryAbility` |
 | 上传普通文件返回 500 | 旧版本用 `persist_noclobber`（底层 `linkat`），鸿蒙沙箱拒绝 | 升级到含排他发布降级的提交；同名仍应返回 409 |
 | 上传同名文件报 500 而不是 409 | 同上，`AlreadyExists` 未映射 | 同上 |
-| 图片附件上传 400 / `no image support` | 模型不在 `vision_models` 白名单，或 `image_input` 未注入 | 用 `rust/src/lib.rs` 里列出的模型，或把模型名加进白名单 |
+| 图片附件上传 400 / `no image support` | 模型不在 `vision_models` 清单，或 `image_input` 未注入 | 在 `.minkrc` 的 `[provider] vision_models` 里加上模型名（或设 `MINK_VISION_MODELS`），重启会话 |
 | `Python` 工具报 `Permission denied` 写文件 | 脚本用了相对路径但 `open` 未命中工作区，或用了 `pathlib`（跟随宿主 cwd=`/`） | 用相对 `open`（已绑定工作区）或绝对路径；`pathlib` / C 扩展按进程 cwd，必须传绝对路径 |
 | `RunCode` 报 `command did not finish within the timeout` | 脚本超时，看门狗中断 | 缩短任务或提高 PTC 超时；脚本内的死循环会抛 `TimeoutError` |
 | `Bash` 返回 `IEC exec failed: command did not finish…` | 命令超过 `timeout_secs`；子进程已被 `SIGKILL` | 拆小任务或显式传更大的 `timeout_secs` |
