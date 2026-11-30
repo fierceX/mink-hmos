@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Mink">
+  <defs>
+    <linearGradient id="mink-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F2430"/>
+      <stop offset="1" stop-color="#0E1116"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#mink-bg)"/>
+  <path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"
+        transform="translate(256 256) scale(17) translate(-12 -12)"
+        fill="none" stroke="#FFFFFF" stroke-width="1.6"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

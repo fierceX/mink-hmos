@@ -1,43 +1,60 @@
-# Mink for HarmonyOS
+<div align="center">
+  <img src="docs/assets/icon.svg" width="112" height="112" alt="Mink">
+  <h1>Mink for HarmonyOS</h1>
+  <p>把 AI coding agent 整个搬进手机：运行时在设备本机，界面复用桌面工作台。</p>
 
-把 [mink](https://github.com/fierceX/mink) 的 agent 运行时搬到鸿蒙手机上：agent 在设备本机执行，LLM 推理走云端 API，界面复用 mink 的 React 工作台。
+  ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
+  ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
+  ![Runtime](https://img.shields.io/badge/runtime-mink%200.11.0-6E56CF)
+  ![Status](https://img.shields.io/badge/status-preview-FF8A3D)
+  ![License](https://img.shields.io/badge/license-MIT-2EA043)
 
-| | |
+  <sub>应用名 <b>Mink</b> · <code>com.fiercex.mink</code> · 已在 HUAWEI Pura X 真机验证</sub>
+</div>
+
+---
+
+## 为什么是"本机"
+
+大多数"手机上的 agent"是一个远程壳：界面在手机上，执行在别人的服务器上。Mink 把整条链路放进了 App 进程：
+
+```
+ArkWeb（React 工作台）
+   │  loopback HTTP + SSE（127.0.0.1）
+   ▼
+mink-server（会话层） ──► mink-core（agent 内循环）
+   │                          ├─ LLM ──► 云端 API（只有推理在远端）
+   │                          └─ 工具 ──► Bash / Python / RunCode / 文件
+   ▼
+设备本机执行
+```
+
+优势不是"能跑"，而是**在受限平台上跑对了**：
+
+| 优势 | 具体做法 |
 |---|---|
-| 应用名 | **Mink** |
-| Bundle | `com.fiercex.mink` |
-| 设备验证 | HUAWEI Pura X（HarmonyOS，API 26） |
-| 运行时版本 | `mink` 0.11.0 · app `versionName` 1.0.0 |
-
-## 它是什么
-
-一次对话的完整链路都在手机进程内：
-
-```
-ArkTS (UIAbility)
-  └─ ArkWeb  ──加载──►  loopback HTTP  ──►  mink-server（会话层 + REST/SSE）
-                                              └─ mink-core（agent 内循环）
-                                                   ├─ LLM  ──►  api.deepseek.com
-                                                   └─ 工具  ──►  Bash / Python / RunCode / Read / Write …
-```
-
-- **没有子进程、没有外部 runtime**：Rust 以 `libmink_mobile.so` 的形态加载，Rust 侧起一个 tokio 多线程运行时。
-- **HTTP 只服务本机**：服务绑 `127.0.0.1`，ArkWeb 从 `http://127.0.0.1:<port>` 加载 web 工作台；同一套 REST API 也是 ArkTS 与外部调试的入口。
-- **前端资产编进二进制**：web 产物在编译期由 `mink-server` 的 `build.rs` 嵌入，运行时不读磁盘。
+| **没有子进程，也没有外部运行时** | Rust 以 `libmink_mobile.so` 加载，tokio 运行时在进程内；前端资产编译期嵌入二进制 |
+| **`execve` 被禁也能用 `Bash`** | IEC 执行核在 `fork` 出的子进程里 `dlopen` 随包命令 `.so`（mksh、toybox、git、curl…） |
+| **没有系统 `python3` 也能跑 Python** | 随包 `libpython3.12.so` + CPython 3.12 标准库，numpy / pandas / scipy 可用 |
+| **`RunCode` 不另造协议** | 直接跑 mink 内置的 `bootstrap.py`，工具桥接、输出限额、超时收尾与桌面端一致 |
+| **UI 与桌面同源，零分叉** | 复用 mink 的 React 工作台；原生能力经 `window.minkNative` 注入，桌面端按存在性不渲染 |
+| **执行后端可插拔** | `ShellBackend` / `PythonBackend` 接缝，宿主注入实现，内核执行路径不变 |
+| **配置与文件路径不将就** | 上传排他发布（同名 409、不跟随符号链接）、`.minkrc` 预览 403、保存 0600 原子替换 |
+| **多工作区 + 条件保活** | 每会话独立 `cwd`、配置从用户层继承；只有真有会话在跑时才申请后台长时任务 |
 
 ## 能力
 
 | 能力 | 实现 | 状态 |
 |---|---|---|
-| `Bash` | IEC 执行核（设备禁止 `execve`，靠 `fork` + `dlopen` 跑随包命令 `.so`） | 可用 |
-| `Python` | 进程内嵌 CPython 3.12（`libpython3.12.so`） | 可用，含 numpy / pandas / scipy |
-| `RunCode`（PTC） | 同一解释器，经 `bootstrap.py` 的控制通道复用 mink 内置协议 | 可用，支持 `await tools.X()` |
-| `Read` / `Write` / `Edit` / `Grep` / `Glob` / `Todo*` / `Plan*` | mink 内置实现 | 可用 |
-| 图片输入 | 附件上传 + `Read` 读图（`image_input` 显式注入） | 可用，受模型白名单限制 |
-| `WebSearch` / `WebFetch` | DeepSeek `/v1/tools/` 端点（`[web] client = true`） | 可用 |
-| 多工作区 | 每个会话独立 `cwd`，配置从用户级 `.minkrc` 继承 | 可用 |
-| 后台保活 | `DATA_TRANSFER` 长时任务，仅在有会话运行时申请 | 可用（深度策略未做） |
-| 文件导出 | 原生目录树：单击用系统应用打开、长按系统分享 | 可用 |
+| `Bash` | IEC 执行核（`fork` + `dlopen`） | 可用 |
+| `Python` | 进程内嵌 CPython 3.12 | 可用，含 numpy / pandas / scipy |
+| `RunCode`（PTC） | 同一解释器，经 `bootstrap.py` 控制通道 | 可用，支持 `await tools.X()` |
+| `Read` / `Write` / `Edit` / `Grep` / `Glob` / `Todo*` / `Plan*` | mink 内置 | 可用 |
+| 图片输入 | 附件上传 + `Read` 读图 | 可用，模型清单由配置决定 |
+| `WebSearch` / `WebFetch` | DeepSeek `/v1/tools/` | 可用 |
+| 多工作区 | 每会话独立 `cwd` | 可用 |
+| 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
+| 文件导出 | 原生目录树：打开 / 分享 | 可用 |
 
 ## 快速开始
 
@@ -57,9 +74,7 @@ make deploy DEVICE=<ip:port>
 
 交叉编译的环境变量由 Makefile 注入，**不要直接 `cargo build --target`**（会缺 linker / `-lpython3.12`，见[排障](./docs/troubleshooting.md)）。
 
-首次构建 `mink-server` 会在 mink 仓库的 `apps/web` 里跑 `npm run build`——需要先 `npm ci`，并且同级目录存在 mink 源码（见[构建](./docs/build.md)）。
-
-完整步骤与签名说明见 **[docs/build.md](./docs/build.md)**。
+完整步骤、资产来源与签名说明见 **[docs/build.md](./docs/build.md)**。
 
 ## 仓库结构
 
@@ -79,9 +94,9 @@ app/                  HarmonyOS 工程
   entry/libs/arm64-v8a/                        随包原生库（LFS）
   entry/src/main/resources/rawfile/            Python 运行时 zip（LFS）
 
-docs/                 架构、构建、排障
+docs/                 架构、构建、排障、图标
 Makefile              so → sync → build → deploy
-AGENTS.md             面向贡献者/agent 的仓库契约
+AGENTS.md             面向贡献者 / agent 的仓库契约
 ```
 
 ## 依赖与资产
@@ -90,7 +105,7 @@ AGENTS.md             面向贡献者/agent 的仓库契约
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **`rawfile/minkrc` 不入库**（含 api_key）；构建前从 `examples/minkrc.example` 复制并填密钥。它在首次启动时被播种到 `<filesDir>/home/.minkrc`，之后不再覆盖。
 
-## 状态与已知限制
+## 状态与限制
 
 已验证（真机）：Bash、Python、RunCode（含工具桥接）、WebSearch/WebFetch、图片附件与读图、上传文件到工作区、多工作区、长时任务申请。
 
@@ -108,6 +123,12 @@ AGENTS.md             面向贡献者/agent 的仓库契约
 - [构建](./docs/build.md)：工具链、交叉编译、资产来源、签名与权限。
 - [排障](./docs/troubleshooting.md)：常见失败的症状、原因与处理。
 - [AGENTS.md](./AGENTS.md)：仓库契约（平台约束、不变式、验证方式）。
+
+## 参考与致谢
+
+- [mink](https://github.com/fierceX/mink)：上游 agent 运行时、会话层与 Web 工作台，本项目的全部业务逻辑来自这里。
+- [Guncat-Work-for-hmos](https://github.com/zhubowen-bot/Guncat-Work-for-hmos)：IEC 执行核（`libiec_server` 与随包命令 `.so`）与 Python 运行时资产的整理参考了该项目；本项目在此基础上把执行核接进 mink 的 `ShellBackend` / `PythonBackend`。
+- DeepSeek：默认模型端点与 `WebSearch` / `WebFetch` 服务。
 
 ## 许可
 
