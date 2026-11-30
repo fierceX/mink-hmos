@@ -42,6 +42,10 @@ build: sync
 release: sync
 	./scripts/release-sign.sh
 
+# App Pack（.app）：商店上传需要的格式。
+app: sync
+	./scripts/release-app.sh
+
 # 装机。DEVICE 留空时 devecocli 自己挑已连接的设备。
 deploy: build
 ifeq ($(DEVICE),)

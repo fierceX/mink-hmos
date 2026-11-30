@@ -153,3 +153,23 @@ app/entry/build/default/outputs/default/entry-default-signed.hap
 **权限**：首版不声明 `READ_WRITE_DOWNLOAD_DIRECTORY`（受限权限，发布 Profile 的
 ACL 为空时会导致签名/安装失败）。工作区限定在沙箱，文件通过系统分享导出；
 后续如需下载目录，先在 AGC 申请 ACL，再把权限加回 `module.json5`。
+
+## 商店包（.app）与图标
+
+AGC 上传需要 **`.app`（App Pack）**；`.hap` 只能装机调试，文件选择器会把它过滤掉。
+
+```bash
+make app
+# → dist/mink-hmos-0.1.0-signed.app
+```
+
+图标资源：
+
+| 用途 | 路径 | 当前 |
+|---|---|---|
+| 应用图标（桌面） | `app/AppScope/resources/base/media/{foreground,background}.png` + `layered_image.json` | 1024×1024 |
+| Ability 图标 / 启动页 | `app/entry/src/main/resources/base/media/{foreground,background,startIcon}.png` | **1×1 占位** |
+
+`layered_image.json` 把前景与背景组合成自适应图标；替换时保持文件名与 JSON 不变即可。
+上架前需把 entry 下的 1×1 占位换成正式图（`startIcon` 建议 512×512 或 1024×1024）。
+AGC 后台上传的商店图标是单独一份，与包内资源无关。
