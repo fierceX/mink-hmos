@@ -15,6 +15,11 @@ for f in "$SIGN_DIR/$ALIAS.p12" "$SIGN_DIR/$ALIAS.cer" "$PROFILE" "$SIGN_DIR/pas
   [ -f "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 
+if [ -f app/entry/src/main/resources/rawfile/minkrc ]; then
+  echo "refusing: rawfile/minkrc contains a real api_key; move it away before release" >&2
+  exit 1
+fi
+
 backup="$(mktemp)"
 cp app/build-profile.json5 "$backup"
 restore() { mv "$backup" app/build-profile.json5; }

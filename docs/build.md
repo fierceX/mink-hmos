@@ -147,6 +147,9 @@ app/entry/build/default/outputs/default/entry-default-signed.hap
 `00308018`；脚本在构建后自动恢复原 `build-profile.json5`，日常 `make build`
 仍用调试证书。
 
+**发布包不得包含 `rawfile/minkrc`**（含真实 api_key）：脚本检测到该文件会直接中止。
+打包前把它移走，签完再放回；首次启动没有播种配置时应用仍可运行，模型在 Web 设置页填写。
+
 **权限**：首版不声明 `READ_WRITE_DOWNLOAD_DIRECTORY`（受限权限，发布 Profile 的
 ACL 为空时会导致签名/安装失败）。工作区限定在沙箱，文件通过系统分享导出；
 后续如需下载目录，先在 AGC 申请 ACL，再把权限加回 `module.json5`。

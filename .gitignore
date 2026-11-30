@@ -26,3 +26,6 @@ app/build-profile.json5
 .DS_Store
 .idea/
 .vscode/
+
+# 发布产物（HAP）
+dist/
