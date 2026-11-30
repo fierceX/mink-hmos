@@ -57,6 +57,17 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
 | 文件导出 | 原生目录树：打开 / 分享 | 可用 |
 
+## 截图
+
+真机会话（HarmonyOS，HUAWEI Pura X）：
+
+| 生成 docx | 工具全部在本机 | 工作区文件 |
+|---|---|---|
+| <img src="docs/assets/screenshots/task.jpg" width="260" alt="Mink 在手机上用 Python 生成 docx 并给出产物路径"> | <img src="docs/assets/screenshots/tools.jpg" width="260" alt="Mink 在手机上列出 Bash、Python 与 RunCode 工具"> | <img src="docs/assets/screenshots/files.jpg" width="260" alt="Mink 在手机上浏览工作区文件"> |
+| 4 次 Python 执行，产物直接落在工作区 | `Bash` / `Python` / `RunCode` 均可用 | 原生目录浏览、系统打开与分享 |
+
+> 截图已去除 EXIF 等元数据并裁掉系统状态栏。
+
 ## 快速开始
 
 前置：macOS、DevEco 命令行工具（`devecocli`）、OpenHarmony NDK、Rust 1.99+、Node 20+、`git-lfs`。
