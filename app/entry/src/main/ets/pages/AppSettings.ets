@@ -7,7 +7,6 @@
  * 公共下载目录选项已移除：`READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限，
  * 上架版本不申请 ACL，工作区固定在本应用沙箱内。
  */
-import { appRecovery, common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
@@ -156,21 +155,11 @@ struct AppSettingsPage {
       }
       fileIo.renameSync(staged, target);
       this.loadConfig();
-      this.notice = '导入成功，正在重启应用…';
-      // 配置在 init() 时读取；不重启会继续用旧配置，首轮对话被拒。
-      setTimeout(() => {
-        try {
-          appRecovery.restartApp();
-        } catch (e) {
-          console.info(`[mink-app] restart failed: ${(e as BusinessError).message}`);
-          // 自动重启不可用时退回退出；用户重新打开即加载新配置。
-          try {
-            (getContext(this) as common.UIAbilityContext).terminateSelf();
-          } catch (inner) {
-            console.info(`[mink-app] terminate failed: ${(inner as BusinessError).message}`);
-          }
-        }
-      }, 900);
+      // 配置在 server 启动时读取：重启 loopback 服务（端口不变）后刷新 WebView。
+      const port = mink.restartServer();
+      AppStorage.setOrCreate('minkReload', port);
+      this.notice = '配置已生效，正在重新加载工作台…';
+      setTimeout(() => { router.back(); }, 600);
     } catch (e) {
       this.notice = `导入失败：${(e as BusinessError).message}`;
     }

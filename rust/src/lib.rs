@@ -22,17 +22,38 @@ mod shell_backend;
 use mink_server::session::registry::Registry;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-static REGISTRY: OnceLock<Arc<Registry>> = OnceLock::new();
+static REGISTRY: OnceLock<std::sync::Mutex<Arc<Registry>>> = OnceLock::new();
+/// 重建 Registry 的闭包：restart_server 用它重新读取 `.minkrc`。
+static BUILD: OnceLock<Box<dyn Fn() -> Result<Registry> + Send + Sync>> = OnceLock::new();
+/// 当前 HTTP 服务的端口与任务句柄；重启时先 abort 再同端口重绑。
+static SERVER: OnceLock<std::sync::Mutex<Option<(u16, tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<()>)>>> = OnceLock::new();
+static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// 写入工作区日志，便于通过 hdc 读取重启过程（hilog 里看不到 Rust 侧）。
+fn log_line(message: &str) {
+    use std::io::Write;
+    if let Some(home) = HOME.get() {
+        let path = home.join("workspace").join("restart.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
+}
 fn rt() -> Result<&'static tokio::runtime::Runtime> {
     RUNTIME
         .get()
         .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))
 }
 
-fn registry() -> Result<&'static Arc<Registry>> {
+fn registry() -> Result<Arc<Registry>> {
     REGISTRY
         .get()
+        .map(|cell| cell.lock().expect("registry lock").clone())
         .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))
 }
 
@@ -114,16 +135,21 @@ pub fn init(
         .build()
         .map_err(|error| Error::from_reason(format!("cannot start tokio runtime: {error}")))?;
     let _ = HOME.set(PathBuf::from(&home));
-    // `home` 随后会 move 进 Registry，这里先留下配置目录。
-    let config_home = PathBuf::from(&home).join("home");
-    // 加载用户级配置（`MINK_HOME` 已在上面指向宿主写入的目录），
-    // 这样新建工作区不用各自带一份 `.minkrc`。
-    // 用户层配置读不出来时不要静默回退默认工具集（那会放开用户收紧过的
-    // 限制）：把错误交给宿主，由 ArkTS 决定提示还是重置配置。
-    let mut registry =
-        Registry::new_with_user_layer(PathBuf::from(home), model, max_running as usize).map_err(
-            |error| Error::from_reason(format!("cannot load user configuration: {error}")),
-        )?;
+    let build_home = PathBuf::from(&home);
+    let build_config_home = build_home.join("home");
+    let build_model = model.clone();
+    let build_stdlib = stdlib_zip.clone();
+    let build_iec = iec_socket.clone();
+    let build = move || -> Result<Registry> {
+        let home = build_home.clone();
+        let config_home = build_config_home.clone();
+        let model = build_model.clone();
+        let stdlib_zip = build_stdlib.clone();
+        let iec_socket = build_iec.clone();
+        let mut registry =
+            Registry::new_with_user_layer(home, model, max_running as usize).map_err(
+                |error| Error::from_reason(format!("cannot load user configuration: {error}")),
+            )?;
     // 图片输入默认关闭；显式注入胜过配置文件与环境变量，否则上传图片 400、
     // `Read` 也不会读图。
     //
@@ -173,8 +199,12 @@ pub fn init(
             path.clone(),
         )));
     }
+        Ok(registry)
+    };
+    let registry = build()?;
+    let _ = BUILD.set(Box::new(build));
     let _ = RUNTIME.set(runtime);
-    let _ = REGISTRY.set(Arc::new(registry));
+    let _ = REGISTRY.set(std::sync::Mutex::new(Arc::new(registry)));
     Ok(())
 }
 
@@ -209,6 +239,93 @@ fn default_workspace(home: &Path) -> PathBuf {
     home.join("workspace")
 }
 
+/// 用 SO_REUSEADDR 绑定回环端口：重启时旧连接可能处于 TIME_WAIT，
+/// 直接 bind 会 EADDRINUSE。
+fn bind_loopback(port: u16) -> std::io::Result<std::net::TcpListener> {
+    use std::os::fd::FromRawFd;
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let one: libc::c_int = 1;
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&raw const one).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_port = port.to_be();
+        addr.sin_addr = libc::in_addr {
+            // s_addr 按网络字节序存放；小端设备上必须用 from_ne_bytes，
+            // from_be_bytes 会变成 1.0.0.127。
+            s_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+        };
+        if libc::bind(
+            fd,
+            (&raw const addr).cast(),
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        ) < 0
+        {
+            let error = std::io::Error::last_os_error();
+            libc::close(fd);
+            return Err(error);
+        }
+        if libc::listen(fd, 128) < 0 {
+            let error = std::io::Error::last_os_error();
+            libc::close(fd);
+            return Err(error);
+        }
+        let listener = std::net::TcpListener::from_raw_fd(fd);
+        listener.set_nonblocking(true)?;
+        Ok(listener)
+    }
+}
+
+/// 重启 loopback 服务：中断旧任务、重新读取 `.minkrc` 构建 Registry、同端口重绑。
+#[napi]
+pub fn restart_server() -> Result<u32> {
+    log_line(&format!(
+        "restart: begin, port={}",
+        PORT.load(std::sync::atomic::Ordering::SeqCst)
+    ));
+    let build = BUILD
+        .get()
+        .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))?;
+    eprintln!(
+        "[mink-mobile] restarting server on port {}",
+        PORT.load(std::sync::atomic::Ordering::SeqCst)
+    );
+    if let Some((_, shutdown, handle)) = SERVER
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("server lock")
+        .take()
+    {
+        let abort = handle.abort_handle();
+        let _ = shutdown.send(true);
+        let runtime = rt()?;
+        // SSE 是长连接，优雅关闭会等它们自然结束；给 800ms 窗口后强制 abort，
+        // 否则 NAPI 会一直阻塞在等待上。
+        let _ = runtime.block_on(async {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(800), handle).await;
+        });
+        abort.abort();
+        let _ = runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(120)));
+        log_line("restart: old server stopped");
+    }
+    let registry = build()?;
+    *REGISTRY
+        .get()
+        .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))?
+        .lock()
+        .expect("registry lock") = Arc::new(registry);
+    start_server()
+}
+
 /// 启动 loopback HTTP 服务（REST + SSE + 嵌入的 Web UI），返回监听端口。
 ///
 /// 前端由 ArkWeb 加载 `http://127.0.0.1:<port>`。只绑回环地址；会话仍是本
@@ -217,7 +334,7 @@ fn default_workspace(home: &Path) -> PathBuf {
 pub fn start_server() -> Result<u32> {
     use axum::handler::HandlerWithoutStateExt;
 
-    let registry = Arc::clone(registry()?);
+    let registry = registry()?;
     let home = HOME
         .get()
         .cloned()
@@ -232,23 +349,51 @@ pub fn start_server() -> Result<u32> {
         cwd: workspace,
         shutdown: tokio::sync::watch::channel(false).0,
     });
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let state = Arc::new(mink_server::api::ApiState {
+        registry: state.registry.clone(),
+        cwd: state.cwd.clone(),
+        shutdown: shutdown_tx.clone(),
+    });
     let app = mink_server::api::api_routes(state)
         .fallback_service(mink_server::web_assets::embedded_serve.into_service());
 
     let runtime = rt()?;
-    // 端口 0 由内核分配，避免与设备上其他服务冲突。
-    let listener = runtime
-        .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
-        .map_err(|error| Error::from_reason(format!("cannot bind loopback: {error}")))?;
+    let requested = PORT.load(std::sync::atomic::Ordering::SeqCst);
+    let listener = if requested == 0 {
+        // 首次启动：端口 0 由内核分配，避免与设备上其他服务冲突。
+        runtime
+            .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
+            .map_err(|error| Error::from_reason(format!("cannot bind loopback: {error}")))?
+    } else {
+        // 重启：沿用原端口，WebView 不需要改 URL；重绑失败则退回新端口。
+        match bind_loopback(requested) {
+            Ok(std_listener) => tokio::net::TcpListener::from_std(std_listener)
+                .map_err(|error| Error::from_reason(format!("cannot adopt listener: {error}")))?,
+            Err(_) => runtime
+                .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
+                .map_err(|error| Error::from_reason(format!("cannot bind loopback: {error}")))?,
+        }
+    };
     let port = listener
         .local_addr()
         .map_err(|error| Error::from_reason(format!("cannot read local addr: {error}")))?
         .port();
-    runtime.spawn(async move {
-        if let Err(error) = axum::serve(listener, app).await {
+    PORT.store(port, std::sync::atomic::Ordering::SeqCst);
+    log_line(&format!("start_server: port={port} rebind={requested}"));
+    eprintln!("[mink-mobile] http server on 127.0.0.1:{port} (rebind={requested})");
+    let handle = runtime.spawn(async move {
+        if let Err(error) = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { let _ = shutdown_rx.changed().await; })
+            .await
+        {
             eprintln!("[mink-mobile] http server stopped: {error}");
         }
     });
+    *SERVER
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .expect("server lock") = Some((port, shutdown_tx, handle));
     Ok(port as u32)
 }
 
@@ -258,7 +403,7 @@ pub fn start_server() -> Result<u32> {
 pub fn has_running_sessions() -> bool {
     REGISTRY
         .get()
-        .map(|registry| registry.has_running_sessions())
+        .map(|cell| cell.lock().expect("registry lock").has_running_sessions())
         .unwrap_or(false)
 }
 

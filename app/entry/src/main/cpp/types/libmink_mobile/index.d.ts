@@ -19,3 +19,5 @@ export const hasRunningSessions: () => boolean;
 export const version: () => string;
 /** 校验 `.minkrc` 文本；空串表示通过，否则为解析错误。 */
 export const validateConfig: (text: string) => string;
+/** 重启 loopback 服务（重新读取配置），返回端口（保持不变）。 */
+export const restartServer: () => number;

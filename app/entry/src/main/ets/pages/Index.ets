@@ -54,6 +54,8 @@ const NATIVE_BRIDGE = new MinkBridge();
 struct Index {
   @State url: string = '';
   @State error: string = '';
+  /** App 设置导入配置并重启 server 后写入；返回首页时刷新 WebView 重连。 */
+  @StorageLink('minkReload') reloadPort: number = 0;
   private controller: webview.WebviewController = new webview.WebviewController();
 
   aboutToAppear(): void {
@@ -216,6 +218,20 @@ struct Index {
     } catch (e) {
       this.error = (e as BusinessError).message;
       console.info(`[mink-app] boot failed: ${this.error}`);
+    }
+  }
+
+  /** 从设置页返回时刷新 WebView：server 已同端口重启，只需重连 SSE。 */
+  onPageShow(): void {
+    if (this.reloadPort === 0 || this.url === '') {
+      return;
+    }
+    const next = `http://127.0.0.1:${this.reloadPort}/`;
+    if (next !== this.url) {
+      // 同端口重绑失败时会换端口，此时更新 URL 触发加载。
+      this.url = next;
+    } else {
+      this.controller.refresh();
     }
   }
 
