@@ -5,6 +5,9 @@
 把 mink agent 运行时搬到鸿蒙手机上：agent 在设备本机执行（`mink-core` 的会话层），
 LLM 推理走云端 API，UI 复用 mink 仓库 `apps/web` 的 React 工作台。
 
+面向人的入门与操作说明在 [README](./README.md)、[架构](./docs/architecture.md)、
+[构建](./docs/build.md) 与 [排障](./docs/troubleshooting.md)；本文件只写仓库契约与不变式。
+
 ## 仓库结构
 
 ```

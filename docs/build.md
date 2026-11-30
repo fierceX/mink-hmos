@@ -1,0 +1,113 @@
+# 构建与部署
+
+> 更新日期：2026-11-29
+
+从零到真机跑通一轮对话所需的全部步骤。
+
+## 前置
+
+| 组件 | 版本 / 说明 |
+|---|---|
+| macOS | 当前只在 macOS 上验证过（交叉编译用 OHOS NDK 的 clang） |
+| DevEco 命令行工具 | 提供 `devecocli`（build / run / install）与 OpenHarmony SDK |
+| OpenHarmony NDK | 默认路径 `~/Downloads/command-line-tools/sdk/default/openharmony/native`，可用 `make NDK=...` 覆盖 |
+| Rust | 1.99+，需要 `aarch64-unknown-linux-ohos` target |
+| Node / npm | 20+；`mink-server` 的 `build.rs` 会跑 `npm run build` |
+| git-lfs | 原生库与 Python 运行时走 LFS |
+
+## 一次性准备
+
+```bash
+git lfs install && git lfs pull        # 345 个 LFS 文件，约 257 MB
+
+# mink 源码与前端依赖（[patch] 指向同级目录，build.rs 在 mink/apps/web 里跑 npm）
+cd ../mink/apps/web && npm ci && cd -
+
+# 配置：rawfile/minkrc 不入库（含 api_key）
+cp examples/minkrc.example app/entry/src/main/resources/rawfile/minkrc
+$EDITOR app/entry/src/main/resources/rawfile/minkrc
+```
+
+`minkrc` 在首次启动时被播种到 `<filesDir>/home/.minkrc`；之后改它不会覆盖设备上已有的配置。要改运行中的配置，用 Web 设置页（写入工作区层），或删掉 `<filesDir>/home/.minkrc` 后重启。
+
+## 构建
+
+```bash
+make help          # 目标一览
+make so            # 只编 Rust：libmink_mobile.so
+make sync          # so + 复制到 app/entry/libs/arm64-v8a
+make build         # sync + 打包 hap
+make deploy DEVICE=192.168.3.174:34285
+```
+
+`make so` 等价于：
+
+```bash
+cd rust && cargo build --target aarch64-unknown-linux-ohos --release
+```
+
+Makefile 会注入交叉编译需要的环境：
+
+| 变量 | 作用 |
+|---|---|
+| `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER` | OHOS clang |
+| `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS` | `-lace_napi.z`（NAPI）、`-L app/entry/libs/arm64-v8a -lpython3.12`、`-Wl,-Bsymbolic-functions`（napi 模块注册需要） |
+| `CC_/CFLAGS_aarch64-unknown-linux-ohos` | C 依赖（如 aws-lc-sys）的交叉编译 |
+
+**不要绕过 Makefile 直接 `cargo build --target ...`**：缺上述变量时，`aws-lc-sys` 之类会拿宿主 clang 编，报 `'stdlib.h' file not found`。
+
+## 产物
+
+| 路径 | 说明 |
+|---|---|
+| `rust/target/aarch64-unknown-linux-ohos/release/libmink_mobile.so` | 桥接层，约 15 MB（`opt-level="s"` + `lto` + `strip`） |
+| `app/entry/libs/arm64-v8a/` | 随包原生库：解释器、IEC 命令 `.so`、Python 扩展（LFS） |
+| `app/entry/src/main/resources/rawfile/*.zip` | Python 运行时（LFS） |
+
+Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run build` 并嵌入 `.so`，不在上面的目录里。只有 `MINK_SERVER_ALLOW_EMPTY_WEB=1` 时才允许空 UI。
+
+## 资产来源
+
+`app/entry/libs/arm64-v8a/` 与 `rawfile/*.zip` 是**一次性整理**的产物，不是脚本生成的：
+
+- IEC 执行核（`libiec_server.so`、`libncploader.so`、mksh/toybox/git/curl… 命令 `.so`）来自 bettersh 参考项目的预编译输出。
+- CPython（`libpython3.12.so` + 41 个标准库扩展 + numpy/pandas/scipy 等 C 扩展）与运行时 zip 由对应的 OHOS 交叉编译产物整理而来。
+
+它们已通过 Git LFS 纳入版本控制，克隆即可用；但**重建成本很高**（重新交叉编译 CPython 与三方扩展）。后续计划是把构建链脚本化，届时可以退回"脚本重建 + 不入库"。
+
+## 签名与权限
+
+- 当前配置用 **debug 证书**（`build-profile.json5` 的 `signingConfigs`），可直接装真机。
+- `ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限（system_basic）：debug 签名下系统不会弹授权框，设置页里下载目录选项保持禁用。要启用需要正式证书并在 AppGallery Connect 申请该权限的 ACL。
+- `ohos.permission.KEEP_BACKGROUND_RUNNING` 与长时任务类型 `dataTransfer` 在 `module.json5` 声明；缺少 `backgroundModes` 时系统返回 `9800005`。
+
+## 依赖 mink 的方式
+
+```toml
+[dependencies]
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", rev = "<commit>", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", rev = "<commit>", features = ["web-api"] }
+
+[patch."https://github.com/fierceX/mink.git"]
+mink-core   = { path = "../../mink/crates/mink-core" }
+mink-server = { path = "../../mink/crates/mink-server" }
+```
+
+- **CI / 他人构建**：靠 `rev` 从 GitHub 取源码。
+- **本地开发**：`[patch]` 指回同级目录的 `mink`，改 mink 立即生效；`rev` 只用于锁定。
+
+升级 mink 后要同步两处：`rev` 改成新提交，并确认 `[patch]` 路径仍指向正确的 checkout。
+
+## CI
+
+仓库目前**没有远端，也没有 CI**。`rev` 指向的提交必须先在 mink 仓库推送，否则从 Git 拉取会失败。
+
+## 验证清单
+
+```bash
+make test                      # rust: fmt + clippy
+cd rust && cargo clippy --all-targets -- -D warnings
+cd ../mink/apps/web && npx tsc --noEmit && npx vitest run   # 前端在 mink 仓库
+```
+
+真机验收：`Bash`、`Python`、`RunCode`（含 `await tools.X()`）、`WebSearch`/`WebFetch`、图片附件与读图、上传文件、多工作区、切后台后的长时任务。
