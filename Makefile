@@ -38,6 +38,10 @@ sync: so
 build: sync
 	cd app && devecocli build
 
+# 正式签名：产物用于 AppGallery 上传。
+release: sync
+	./scripts/release-sign.sh
+
 # 装机。DEVICE 留空时 devecocli 自己挑已连接的设备。
 deploy: build
 ifeq ($(DEVICE),)

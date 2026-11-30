@@ -118,3 +118,35 @@ cd ../mink/apps/web && npx tsc --noEmit && npx vitest run   # 前端在 mink 仓
 ```
 
 真机验收：`Bash`、`Python`、`RunCode`（含 `await tools.X()`）、`WebSearch`/`WebFetch`、图片附件与读图、上传文件、多工作区、切后台后的长时任务。
+
+## 正式签名与上架
+
+前置材料放在默认目录 `~/.ohos/mink-release/`（可用 `SIGN_DIR` 覆盖）：
+
+| 文件 | 来源 |
+|---|---|
+| `mink-release.p12` | 本地 `keytool` 生成，离线备份 |
+| `mink-release.cer` | AGC 用 CSR 签发的发布证书 |
+| `minkRelease.p7b` | AGC 的发布 Profile（`type: release`，`app-distribution-type: app_gallery`） |
+| `password.txt` | 密钥库口令，权限 600 |
+
+```bash
+make release
+```
+
+流程：临时移除 `build-profile.json5` 的 `signingConfig` → `devecocli build --build-mode release`
+产出 unsigned HAP → `hap-sign-tool sign-app` 本地签名 → `verify-app` 验签。
+
+产物：
+
+```
+app/entry/build/default/outputs/default/entry-default-signed.hap
+```
+
+**为什么绕开 build-profile 签名**：hvigor 只接受 DevEco 加密后的口令，明文会报
+`00308018`；脚本在构建后自动恢复原 `build-profile.json5`，日常 `make build`
+仍用调试证书。
+
+**权限**：首版不声明 `READ_WRITE_DOWNLOAD_DIRECTORY`（受限权限，发布 Profile 的
+ACL 为空时会导致签名/安装失败）。工作区限定在沙箱，文件通过系统分享导出；
+后续如需下载目录，先在 AGC 申请 ACL，再把权限加回 `module.json5`。

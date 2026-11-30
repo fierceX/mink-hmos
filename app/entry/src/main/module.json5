@@ -18,17 +18,6 @@
         // agent 跑一轮可能跨分钟（LLM 思考 / 长命令 / Python 计算）；
         // 不给长时任务的话，熄屏或切后台后进程会被回收。
         "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
-      },
-      {
-        // 把工作区放在公共下载目录：手机端没有方便的文件管理器，下载目录
-        // 是用户能在系统文件应用里直接看到并往进放素材的地方。受限权限，
-        // 首次使用时向用户申请；上架审核需要单独说明用途。
-        "name": "ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY",
-        "reason": "$string:download_permission_reason",
-        "usedScene": {
-          "abilities": ["EntryAbility"],
-          "when": "inuse"
-        }
       }
     ],
     "abilities": [
