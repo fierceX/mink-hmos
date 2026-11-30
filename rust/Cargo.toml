@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 description = "Embedded mink runtime for the HarmonyOS app: session layer with the web UI served over loopback HTTP"
 license = "MIT"
-repository = "https://github.com/fierceX/mink"
+repository = "https://github.com/fierceX/mink-hmos"
 
 [lib]
 name = "mink_mobile"
@@ -29,7 +29,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 
 # 本地开发：把上面两个 Git 依赖改指到同级目录的 mink 源码。
-# 路径相对本文件：`mink-mobile/rust` → `../../mink`。
+# 路径相对本文件：`mink-hmos/rust` → `../../mink`。
 # 提交前若不想带上本段，可移到 `.cargo/config.toml` 的 `[patch]`。
 [patch."https://github.com/fierceX/mink.git"]
 mink-core = { path = "../../mink/crates/mink-core" }
