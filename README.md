@@ -2,6 +2,7 @@
   <img src="docs/assets/icon.svg" width="112" height="112" alt="Mink">
   <h1>Mink for HarmonyOS</h1>
   <p>把 AI coding agent 整个搬进手机：运行时在设备本机，界面复用桌面工作台。</p>
+  <p><sub>核心运行时（会话层、agent 内循环、工具与 Web 工作台）来自 <b>mink</b>；本项目负责把它落到鸿蒙。</sub></p>
 
   ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
   ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
@@ -124,12 +125,12 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - [排障](./docs/troubleshooting.md)：常见失败的症状、原因与处理。
 - [AGENTS.md](./AGENTS.md)：仓库契约（平台约束、不变式、验证方式）。
 
-## 参考与致谢
+## 参考项目
 
-- [mink](https://github.com/fierceX/mink)：上游 agent 运行时、会话层与 Web 工作台，本项目的全部业务逻辑来自这里。
 - [Guncat-Work-for-hmos](https://github.com/zhubowen-bot/Guncat-Work-for-hmos)：IEC 执行核（`libiec_server` 与随包命令 `.so`）与 Python 运行时资产的整理参考了该项目；本项目在此基础上把执行核接进 mink 的 `ShellBackend` / `PythonBackend`。
-- DeepSeek：默认模型端点与 `WebSearch` / `WebFetch` 服务。
+
+默认模型端点与 `WebSearch` / `WebFetch` 由 DeepSeek 提供，配置项见 `examples/minkrc.example`。
 
 ## 许可
 
-MIT。上游 [mink](https://github.com/fierceX/mink) 同为 MIT。
+MIT。核心运行时来自 [mink](https://github.com/fierceX/mink)，同为 MIT。
