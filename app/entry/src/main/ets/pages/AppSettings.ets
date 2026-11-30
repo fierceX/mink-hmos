@@ -9,7 +9,7 @@
  */
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import router from '@ohos.router';
 import mink from 'libmink_mobile.so';
 
@@ -56,6 +56,10 @@ function saveAppSettings(home: string, settings: AppSettings): void {
 struct AppSettingsPage {
   @State sandboxRoot: string = '';
   @State notice: string = '';
+  /** 展示用（api_key 掩码）；复制时用 rawConfig 的全文。 */
+  @State configText: string = '';
+  @State rawConfig: string = '';
+  @State configExists: boolean = false;
 
   aboutToAppear(): void {
     const home = getContext(this).filesDir;
@@ -69,8 +73,44 @@ struct AppSettingsPage {
         console.info(`[mink-app] workspace migration failed: ${(e as BusinessError).message}`);
       }
     }
+    this.loadConfig();
   }
 
+  /** 读取用户层配置；展示时掩码 api_key，复制时保留全文。 */
+  private loadConfig(): void {
+    const home = getContext(this).filesDir;
+    const path = `${home}/home/.minkrc`;
+    try {
+      if (!fileIo.accessSync(path)) {
+        this.configExists = false;
+        this.rawConfig = '';
+        this.configText = '';
+        return;
+      }
+      const raw = fileIo.readTextSync(path);
+      this.configExists = true;
+      this.rawConfig = raw;
+      this.configText = raw.replace(/api_key\s*=\s*"[^"]*"/g, 'api_key = "sk-****"');
+    } catch (e) {
+      this.configExists = false;
+      this.notice = `读取配置失败：${(e as BusinessError).message}`;
+    }
+  }
+
+  /** 复制完整配置（含明文 api_key）到系统剪贴板。 */
+  private async copyConfig(): Promise<void> {
+    if (this.rawConfig === '') {
+      this.notice = '还没有可复制的配置';
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.rawConfig);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.notice = '配置已复制到剪贴板';
+    } catch (e) {
+      this.notice = `复制失败：${(e as BusinessError).message}`;
+    }
+  }
 
   /** 导入配置文件到用户层：不写当前工作区，避免在工作目录生成 `.minkrc`。 */
   private async importConfig(): Promise<void> {
@@ -108,6 +148,7 @@ struct AppSettingsPage {
         fileIo.unlinkSync(target);
       }
       fileIo.renameSync(staged, target);
+      this.loadConfig();
       this.notice = '已导入到用户配置；重启应用后生效';
     } catch (e) {
       this.notice = `导入失败：${(e as BusinessError).message}`;
@@ -146,12 +187,33 @@ struct AppSettingsPage {
       .alignItems(HorizontalAlign.Start)
 
 
+      Text('用户配置（home/.minkrc）')
+        .fontSize(15).fontWeight(FontWeight.Medium).width('100%')
       Row({ space: 8 }) {
         Button('导入配置文件')
           .onClick(() => { void this.importConfig(); })
+        Button('复制配置')
+          .enabled(this.rawConfig !== '')
+          .onClick(() => { void this.copyConfig(); })
+        Blank()
+        Text(this.configExists ? '已配置' : '未配置')
+          .fontSize(12).fontColor(this.configExists ? '#2E7D32' : '#B26A00')
       }.width('100%')
 
-      Text('配置写入用户层（home/.minkrc），不会在当前工作区生成 .minkrc。任意文本配置文件均可选择。')
+      Scroll() {
+        Text(this.configText === '' ? '尚未导入配置文件' : this.configText)
+          .fontSize(11)
+          .fontFamily('monospace')
+          .width('100%')
+      }
+      .width('100%')
+      .height(150)
+      .padding(10)
+      .backgroundColor('#F5F5F5')
+      .borderRadius(10)
+      .align(Alignment.TopStart)
+
+      Text('导入写入用户层，不写当前工作区；展示时 api_key 已掩码，复制为全文。')
         .fontSize(11).fontColor('#888').width('100%')
 
       if (this.notice !== '') {
