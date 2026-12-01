@@ -117,7 +117,10 @@ struct AppSettingsPage {
     this.notice = '';
     try {
       const documentPicker = new picker.DocumentViewPicker(getContext(this));
-      const uris = await documentPicker.select({ maxSelectNumber: 1 });
+      const uris = await documentPicker.select({
+        maxSelectNumber: 1,
+        selectMode: picker.DocumentSelectMode.FILE,
+      });
       if (uris.length === 0) {
         return;
       }
