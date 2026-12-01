@@ -51,5 +51,7 @@ java -jar "$JAR" verify-app \
   -outProfile "$OUT_DIR/app-default-profile.p7b"
 
 mkdir -p dist
-cp "$OUT_DIR/app-default-signed.app" "dist/mink-hmos-0.1.0-signed.app"
-ls -lh "dist/mink-hmos-0.1.0-signed.app"
+VERSION=$(sed -n 's/.*"versionName": *"\([^"]*\)".*/\1/p' app/AppScope/app.json5 | head -1)
+DEST="dist/mink-hmos-${VERSION}-signed.app"
+cp "$OUT_DIR/app-default-signed.app" "$DEST"
+ls -lh "$DEST"
