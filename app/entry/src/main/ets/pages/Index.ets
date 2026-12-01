@@ -148,33 +148,6 @@ struct Index {
     ].join(':');
   }
 
-  /**
-   * 首次启动时给工作区放一个示例目录，避免文件页一片空白。
-   * 只在缺失时补建，用户删掉后不会每次启动都复活。
-   */
-  private seedWorkspace(workspace: string): void {
-    try {
-      const demo = `${workspace}/hello`;
-      if (!fileIo.accessSync(demo)) {
-        fileIo.mkdirSync(demo, true);
-      }
-      const readme = `${demo}/README.md`;
-      if (!fileIo.accessSync(readme)) {
-        const file = fileIo.openSync(
-          readme,
-          fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
-        );
-        fileIo.writeSync(
-          file.fd,
-          '# 欢迎使用 Mink\n\n这是一个示例文件夹，可以直接删除。\n\n试着让 agent：读取 hello/README.md，改写成一段产品介绍。\n'
-        );
-        fileIo.closeSync(file);
-      }
-    } catch (e) {
-      console.info(`[mink-app] seed workspace skipped: ${(e as BusinessError).message}`);
-    }
-  }
-
   private async boot(): Promise<void> {
     const home = getContext(this).filesDir;
     const workspace = `${home}/workspace`;
@@ -182,8 +155,6 @@ struct Index {
       if (!fileIo.accessSync(workspace)) {
         fileIo.mkdirSync(workspace, true);
       }
-      // 首次启动放一个示例目录，避免刚装好文件页是空的。
-      this.seedWorkspace(workspace);
 
       // 原生 CPython：解释器随包（libpython3.12.so），运行时全套（标准库 /
       // 三方包 / C 扩展）释放到沙箱后作为 PYTHONPATH 交给 Rust 侧。

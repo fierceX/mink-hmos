@@ -29,21 +29,6 @@ static BUILD: OnceLock<Box<dyn Fn() -> Result<Registry> + Send + Sync>> = OnceLo
 static SERVER: OnceLock<std::sync::Mutex<Option<(u16, tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<()>)>>> = OnceLock::new();
 static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 static HOME: OnceLock<PathBuf> = OnceLock::new();
-
-/// 写入工作区日志，便于通过 hdc 读取重启过程（hilog 里看不到 Rust 侧）。
-fn log_line(message: &str) {
-    use std::io::Write;
-    if let Some(home) = HOME.get() {
-        let path = home.join("workspace").join("restart.log");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "{message}");
-        }
-    }
-}
 fn rt() -> Result<&'static tokio::runtime::Runtime> {
     RUNTIME
         .get()
@@ -288,10 +273,6 @@ fn bind_loopback(port: u16) -> std::io::Result<std::net::TcpListener> {
 /// 重启 loopback 服务：中断旧任务、重新读取 `.minkrc` 构建 Registry、同端口重绑。
 #[napi]
 pub fn restart_server() -> Result<u32> {
-    log_line(&format!(
-        "restart: begin, port={}",
-        PORT.load(std::sync::atomic::Ordering::SeqCst)
-    ));
     let build = BUILD
         .get()
         .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))?;
@@ -315,7 +296,6 @@ pub fn restart_server() -> Result<u32> {
         });
         abort.abort();
         let _ = runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(120)));
-        log_line("restart: old server stopped");
     }
     let registry = build()?;
     *REGISTRY
@@ -356,7 +336,6 @@ pub fn reload_config() -> Result<()> {
         vision_models,
         ..Default::default()
     });
-    log_line("reload_config: done");
     Ok(())
 }
 
@@ -414,7 +393,6 @@ pub fn start_server() -> Result<u32> {
         .map_err(|error| Error::from_reason(format!("cannot read local addr: {error}")))?
         .port();
     PORT.store(port, std::sync::atomic::Ordering::SeqCst);
-    log_line(&format!("start_server: port={port} rebind={requested}"));
     eprintln!("[mink-mobile] http server on 127.0.0.1:{port} (rebind={requested})");
     let handle = runtime.spawn(async move {
         if let Err(error) = axum::serve(listener, app)
