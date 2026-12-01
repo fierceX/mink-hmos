@@ -36,6 +36,11 @@ class MinkBridge {
     });
   }
 
+  /** Web 没有可处理的返回时退出应用。 */
+  closeApp(): void {
+    (getContext(this) as common.UIAbilityContext).terminateSelf();
+  }
+
   /** 打开原生文件浏览页；`path` 是 web 当前所在目录，作为初始位置。 */
   openWorkspaceFiles(path?: string): void {
     router.pushUrl({
@@ -244,7 +249,9 @@ struct Index {
       this.controller.backward();
       return true;
     }
-    return false;
+    // Web 没有历史时，把返回交给 Web：先关弹层，无弹层再由 Web 调用 closeApp。
+    this.controller.runJavaScript("window.dispatchEvent(new Event('mink-back'))");
+    return true;
   }
 
   build() {
@@ -260,7 +267,7 @@ struct Index {
           .javaScriptProxy({
             object: NATIVE_BRIDGE,
             name: 'minkNative',
-            methodList: ['getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles'],
+            methodList: ['getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles', 'closeApp'],
             controller: this.controller,
           })
           .width('100%')
