@@ -178,7 +178,7 @@ struct WorkspaceFilesPage {
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .enabled(this.cwd !== '/')
           .onClick(() => { this.up(); })
-        Text(this.relative()).fontSize(12).fontColor('#666').layoutWeight(1)
+        Text(this.relative()).fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary')).layoutWeight(1)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Button('目录…').buttonStyle(ButtonStyleMode.TEXTUAL)
           .onClick(() => { void this.pickFolder(); })
@@ -186,12 +186,12 @@ struct WorkspaceFilesPage {
       }.width('100%').padding({ left: 12, right: 12, bottom: 6 })
 
       if (this.notice !== '') {
-        Text(this.notice).fontSize(12).fontColor('#B26A00')
+        Text(this.notice).fontSize(12).fontColor($r('sys.color.ohos_id_color_warning'))
           .width('100%').padding({ left: 16, right: 16, bottom: 6 })
       }
 
       if (this.entries.length === 0) {
-        Text('这个目录是空的').fontSize(13).fontColor('#888')
+        Text('这个目录是空的').fontSize(13).fontColor($r('sys.color.ohos_id_color_text_secondary'))
           .width('100%').padding({ left: 16, top: 24 })
       } else {
         List({ space: 1 }) {
@@ -203,7 +203,7 @@ struct WorkspaceFilesPage {
                   Text(entry.name).fontSize(15).maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
                   if (!entry.dir) {
-                    Text(this.human(entry.size)).fontSize(11).fontColor('#888').width('100%')
+                    Text(this.human(entry.size)).fontSize(11).fontColor($r('sys.color.ohos_id_color_text_secondary')).width('100%')
                   }
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                 if (entry.dir) {

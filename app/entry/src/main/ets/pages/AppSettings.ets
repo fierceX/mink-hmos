@@ -178,61 +178,70 @@ struct AppSettingsPage {
         Text('应用设置').fontSize(20).fontWeight(FontWeight.Medium)
         Blank()
         Button('返回').buttonStyle(ButtonStyleMode.TEXTUAL)
+          .fontColor($r('sys.color.ohos_id_color_text_hyperlink'))
           .onClick(() => { router.back(); })
       }.width('100%')
 
       Text('工作区').fontSize(15).fontWeight(FontWeight.Medium).width('100%')
       Text('工作区固定在本应用沙箱内。素材可通过“上传文件”带入，产物可用系统分享导出。')
-        .fontSize(12).fontColor('#666').width('100%')
+        .fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary')).width('100%')
 
       Column({ space: 4 }) {
         Text('沙箱工作区').fontSize(14)
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
         Text(this.sandboxRoot)
-          .fontSize(11).fontColor('#888')
+          .fontSize(11).fontColor($r('sys.color.ohos_id_color_text_secondary'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
       .padding(12)
-      .backgroundColor('#F5F5F5')
+      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
       .borderRadius(10)
       .alignItems(HorizontalAlign.Start)
 
 
       Text('用户配置（home/.minkrc）')
         .fontSize(15).fontWeight(FontWeight.Medium).width('100%')
+      Text('也可以在会话页的「设置 → 模型服务」里直接编辑（作用域选「用户级」），保存后新会话立即生效。')
+        .fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary')).width('100%')
       Row({ space: 8 }) {
         Button('导入配置文件')
           .onClick(() => { void this.importConfig(); })
         Button('复制配置')
-          .enabled(this.rawConfig !== '')
+          .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .fontColor($r('sys.color.ohos_id_color_text_hyperlink'))
           .onClick(() => { void this.copyConfig(); })
         Blank()
         Text(this.configExists ? '已配置' : '未配置')
-          .fontSize(12).fontColor(this.configExists ? '#2E7D32' : '#B26A00')
+          .fontSize(12)
+          .fontColor(this.configExists
+            ? $r('sys.color.ohos_id_color_emphasize')
+            : $r('sys.color.ohos_id_color_warning'))
       }.width('100%')
 
       Scroll() {
         Text(this.configText === '' ? '尚未导入配置文件' : this.configText)
           .fontSize(11)
+          .fontColor($r('sys.color.ohos_id_color_text_primary'))
           .fontFamily('monospace')
           .width('100%')
       }
       .width('100%')
       .height(150)
       .padding(10)
-      .backgroundColor('#F5F5F5')
+      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
       .borderRadius(10)
       .align(Alignment.TopStart)
 
       Text('导入写入用户层，不写当前工作区；展示时 api_key 已掩码，复制为全文。')
-        .fontSize(11).fontColor('#888').width('100%')
+        .fontSize(11).fontColor($r('sys.color.ohos_id_color_text_secondary')).width('100%')
 
       if (this.notice !== '') {
-        Text(this.notice).fontSize(12).fontColor('#444').width('100%')
+        Text(this.notice).fontSize(12).fontColor($r('sys.color.ohos_id_color_text_secondary')).width('100%')
       }
 
       Blank()
-      Text(`Mink ${mink.version()}`).fontSize(11).fontColor('#AAA')
+      Text(`Mink ${mink.version()}`).fontSize(11).fontColor($r('sys.color.ohos_id_color_text_tertiary'))
     }
     .width('100%')
     .height('100%')

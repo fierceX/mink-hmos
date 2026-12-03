@@ -1,0 +1,31 @@
+[package]
+name = "typst-cmd"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Typst 命令（IEC 命令 .so）：在手机沙箱里把 .typ 排版成 PDF / PNG"
+license = "MIT"
+publish = false
+
+# 产出 libtypstcmd.so；Makefile 复制成 libtypst.so 再随包（launcher 里写的是
+# libtypst.so）。lib 目标名不能叫 `typst`：那会和下面的 typst 依赖撞名。
+[lib]
+name = "typstcmd"
+crate-type = ["cdylib", "rlib"]
+
+# 桌面侧调试入口：同一份实现，`cargo run -p typst-cmd -- compile a.typ`。
+[[bin]]
+name = "typst-dev"
+path = "src/main.rs"
+
+[dependencies]
+# typst 还没发布稳定的库 API，三个 crate 锁同一版本；升级时一起改。
+typst = "=0.15.1"
+typst-layout = "=0.15.1"
+typst-pdf = "=0.15.1"
+typst-render = "=0.15.1"
+# 本地时间：设备时区只有 libc 知道（`localtime_r`）。
+libc = "0.2"
+# PNG 编码是 tiny-skia 的 `png-format` 特性，typst-render 已经带上了；这里显式
+# 声明一次，免得哪天上游改了默认特性，导出 PNG 突然编不过。
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }

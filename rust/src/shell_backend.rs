@@ -16,11 +16,11 @@ const IEC_DEFAULT_HOME: &str = "/data/storage/el2/base/files/home";
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 pub struct IecShellBackend {
-    client: IecClient,
+    client: std::sync::Arc<IecClient>,
 }
 
 impl IecShellBackend {
-    pub fn new(client: IecClient) -> Self {
+    pub fn new(client: std::sync::Arc<IecClient>) -> Self {
         Self { client }
     }
 }

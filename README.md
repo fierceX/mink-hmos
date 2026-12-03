@@ -37,8 +37,9 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 |---|---|
 | **没有子进程，也没有外部运行时** | Rust 以 `libmink_mobile.so` 加载，tokio 运行时在进程内；前端资产编译期嵌入二进制 |
 | **`execve` 被禁也能用 `Bash`** | IEC 执行核在 `fork` 出的子进程里 `dlopen` 随包命令 `.so`（mksh、toybox、git、curl…） |
-| **没有系统 `python3` 也能跑 Python** | 随包 `libpython3.12.so` + CPython 3.12 标准库，numpy / pandas / scipy 可用 |
-| **`RunCode` 不另造协议** | 直接跑 mink 内置的 `bootstrap.py`，工具桥接、输出限额、超时收尾与桌面端一致 |
+| **没有系统 `python3` 也能跑 Python** | 随包 `libpython3.12.so` + `libpycli.so`：`python3` 是 IEC 里的一个命令，每次调用一个干净的子进程 |
+| **没有 LaTeX 也能稳定出 PDF** | 随包 `typst` 命令（IEC 命令 `.so`，不是可执行文件）：`.typ` → PDF/PNG，思源黑体子集内嵌，可出 PDF/A |
+| **`RunCode` 不另造协议** | 直接跑 mink 内置的 `bootstrap.py`（控制通道走 stdio），工具桥接、输出限额、超时收尾与桌面端一致 |
 | **UI 与桌面同源，零分叉** | 复用 mink 的 React 工作台；原生能力经 `window.minkNative` 注入，桌面端按存在性不渲染 |
 | **执行后端可插拔** | `ShellBackend` / `PythonBackend` 接缝，宿主注入实现，内核执行路径不变 |
 | **配置与文件路径不将就** | 上传排他发布（同名 409、不跟随符号链接）、`.minkrc` 预览 403、保存 0600 原子替换 |
@@ -49,10 +50,11 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | 能力 | 实现 | 状态 |
 |---|---|---|
 | `Bash` | IEC 执行核（`fork` + `dlopen`） | 可用 |
-| `Python` | 进程内嵌 CPython 3.12 | 可用，含 numpy / pandas / scipy |
-| `RunCode`（PTC） | 同一解释器，经 `bootstrap.py` 控制通道 | 可用，支持 `await tools.X()` |
+| `Python` | `python3` 子进程（随包解释器，每次调用隔离） | 可用，含 numpy / pandas / scipy |
+| `RunCode`（PTC） | `python3` 子进程，经 `bootstrap.py` 控制通道（stdio） | 可用，支持 `await tools.X()` |
+| PDF 输出 | 随包 `typst` 命令（IEC 命令 `.so`） | 可用，`.typ` → PDF / PNG，中文子集内嵌 |
 | `Read` / `Write` / `Edit` / `Grep` / `Glob` / `Todo*` / `Plan*` | mink 内置 | 可用 |
-| 图片输入 | 附件上传 + `Read` 读图 | 可用，模型清单由配置决定 |
+| 图片输入 | 附件上传 + `Read` 读图 | 能力由 `.minkrc` 的 `provider.image_input` 决定（设置页的「支持读图」开关）；没写时看 `vision_models` 白名单 |
 | AI 标识 | 助手消息标注「AI 生成」 | 可用 |
 | `WebSearch` / `WebFetch` | DeepSeek `/v1/tools/` | 可用 |
 | 多工作区 | 每会话独立 `cwd` | 可用 |
@@ -95,8 +97,8 @@ rust/                 Rust 桥接层（cdylib，NAPI 边界）
   src/lib.rs            init / startServer / hasRunningSessions / version
   src/iec.rs            IEC exec 客户端（fork + dlopen，含超时与 kill）
   src/shell_backend.rs  把 IEC 接成 mink 的 ShellBackend
-  src/native_py.rs      进程内嵌 CPython：Python 工具与 PTC 共用
-  src/python_backend.rs 把内嵌解释器接成 mink 的 PythonBackend
+  src/native_py.rs      PTC 运行时：`python3 -c bootstrap` 子进程 + stdio 控制通道
+  src/python_backend.rs 把 shell 里的 `python3` 接成 mink 的 PythonBackend
 
 app/                  HarmonyOS 工程
   entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥
@@ -126,7 +128,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 工作区固定在应用沙箱，不申请下载目录权限；素材用「上传文件」带入，产物通过系统分享导出。首次启动会创建 `hello/` 示例目录。
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 217 MB。
-- 视觉模型清单以 `.minkrc` 的 `[provider] vision_models` 为准（也支持 `MINK_VISION_MODELS`）；未声明时用移动端默认的 4 个 DeepSeek 模型。
+- 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
 - 仓库尚未配置 CI；`tag = "v0.11.0"` 依赖 mink 仓库的 tag 已推送。
 
 ## 文档

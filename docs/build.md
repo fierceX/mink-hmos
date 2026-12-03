@@ -31,14 +31,16 @@ $EDITOR app/build-profile.json5    # 填入 DevEco 自动签名生成的证书�
 
 应用不再随包播种 `.minkrc`：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`；导入不会在工作区生成 `.minkrc`。导入成功后热重载配置：新会话立即生效，不重启应用或 HTTP 服务。
 
-模板里的 `[provider] vision_models` 决定哪些模型被声明为支持图片输入（留空数组表示禁用）；换视觉模型时改这一行，不必改代码。未声明该字段时使用移动端默认的 4 个 DeepSeek 模型。
+`[provider] image_input`（`on`/`off`）显式决定能不能读图；不写时看 `[provider] vision_models` 是否含当前模型（别名展开后的真实 id）。未声明 `vision_models` 时默认只放 `deepseek-flash`，换模型要读图就在设置页打开「支持读图」，或把模型加进这个列表。
 
 ## 构建
 
 ```bash
 make help          # 目标一览
 make so            # 只编 Rust：libmink_mobile.so
-make sync          # so + 复制到 app/entry/libs/arm64-v8a
+make typst         # 只编 libtypst.so（IEC 的 typst 命令）
+make pycli         # 只编 libpycli.so（IEC 的 python3 命令）
+make sync          # 三个 .so 都编并复制到 app/entry/libs/arm64-v8a
 make build         # sync + 打包 hap
 make deploy DEVICE=192.168.3.174:34285
 ```
@@ -64,8 +66,10 @@ Makefile 会注入交叉编译需要的环境：
 | 路径 | 说明 |
 |---|---|
 | `rust/target/aarch64-unknown-linux-ohos/release/libmink_mobile.so` | 桥接层，约 15 MB（`opt-level="s"` + `lto` + `strip`） |
+| `rust/target/aarch64-unknown-linux-ohos/release/libtypstcmd.so` → `libtypst.so` | `typst` 命令，约 30 MB（含 typst 编译器与 PDF/PNG 导出）；只 NEEDED `libc.so` |
+| `app/entry/libs/arm64-v8a/libpycli.so` | `python3` 命令的 C 垫片（`native/pycmd.c`），约 13 KB；NEEDED 只有 `libpython3.12.so` + `libc.so` |
 | `app/entry/libs/arm64-v8a/` | 随包原生库：解释器、IEC 命令 `.so`、Python 扩展（LFS） |
-| `app/entry/src/main/resources/rawfile/*.zip` | Python 运行时（LFS） |
+| `app/entry/src/main/resources/rawfile/*.zip` | Python 运行时、字体（LFS） |
 
 Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run build` 并嵌入 `.so`，不在上面的目录里。只有 `MINK_SERVER_ALLOW_EMPTY_WEB=1` 时才允许空 UI。
 
@@ -75,6 +79,14 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 - IEC 执行核（`libiec_server.so`、`libncploader.so`、mksh/toybox/git/curl… 命令 `.so`）来自 bettersh 参考项目的预编译输出。
 - CPython（`libpython3.12.so` + 41 个标准库扩展 + numpy/pandas/scipy 等 C 扩展）与运行时 zip 由对应的 OHOS 交叉编译产物整理而来。
+- `fonts.zip`（思源黑体 Source Han Sans SC + DejaVu Sans Mono + 各自的许可证）来自上游 OFL 发布。
+  启动时解到 `<filesDir>/python-runtime/fonts/`，IEC 的 `typst` 命令与 Python 的
+  matplotlib/Pillow 共用同一份。
+- `libtypst.so` **不是** 这里整理的资产：它由 `rust/typst-cmd` 编译产出（`make typst`），
+  升级 typst 只需改 `rust/typst-cmd/Cargo.toml` 的版本。
+- `libpycli.so` 也不是：源码是仓库里的 `native/pycmd.c`（`make pycli`）。
+  参考项目自带的 `libpycmd.so` 是个连 `py-runner.sock` 的 socket 桩，本应用没那个
+  runner，所以 `python3` 改走自己编的 `libpycli.so`。
 
 它们已通过 Git LFS 纳入版本控制，克隆即可用；但**重建成本很高**（重新交叉编译 CPython 与三方扩展）。后续计划是把构建链脚本化，届时可以退回"脚本重建 + 不入库"。
 

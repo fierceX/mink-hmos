@@ -15,6 +15,14 @@
 //! 设备上 `execve` 被禁止（IEC 自报 `caps.exec = 0`），所以命令只能由 IEC
 //! 执行核在 fork 出的子进程里 dlopen 随包签名的 `.so` 来跑。这里只做客户端，
 //! 不复制它的 loader / fake root。
+//!
+//! 三条使用路径：
+//!
+//! * [`IecClient::run`]：shell 命令（`sh -lc`），stdout/stderr 合并 —— `Bash` 用；
+//! * [`IecClient::run_argv`]：直接给 argv，不经过 shell，输出分两路 —— `Python`
+//!   工具用（桌面端就是 `python3 -c <script>`，这里等价）；
+//! * [`IecClient::spawn`] + [`IecClient::wait`]：调用方自己在进程运行期间驱动
+//!   别的协议（PTC 的 bootstrap 控制通道走 fd 3），跑完再收尸。
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -30,12 +38,30 @@ const OP_WAIT: u32 = 202;
 // “替换调用方”，在 app 进程里必然失败，所以这里不再定义这两个标志。
 const EXEC_PID_REPLY: usize = 4;
 
-/// 一次命令执行的结果。
+/// 一次 shell 命令的结果（stdout/stderr 已合并）。
 pub struct ShellOutcome {
     pub output: String,
     /// 进程退出码；被信号终止时为 128+signal。
     pub exit_code: i32,
     pub truncated: bool,
+}
+
+/// 一次 argv 调用的结果（stdout/stderr 分开）。
+pub struct SplitOutcome {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub truncated: bool,
+    /// 超时被杀：调用方据此把输出当“部分结果”而不是错误。
+    pub timed_out: bool,
+}
+
+/// 已经起来的子进程：控制通道 + 两条输出管道。
+pub struct Spawned {
+    pub pid: u32,
+    stream: UnixStream,
+    out: Option<std::fs::File>,
+    err: Option<std::fs::File>,
 }
 
 pub struct IecClient {
@@ -49,7 +75,7 @@ impl IecClient {
         }
     }
 
-    /// 执行一条命令，合并 stdout/stderr 返回。
+    /// 执行一条 shell 命令，合并 stdout/stderr 返回。
     ///
     /// `cwd` 为工作目录（IEC 的 fake root 内路径），`max_output` 限制返回
     /// 字节数，超出部分丢弃并置 `truncated`。
@@ -60,125 +86,32 @@ impl IecClient {
         max_output: usize,
         timeout: Duration,
     ) -> io::Result<ShellOutcome> {
-        // 0 号 fd 给 /dev/null：命令不读 stdin（agent 场景没有交互输入）。
-        let stdin = std::fs::OpenOptions::new().read(true).open("/dev/null")?;
-        // 三个**各自独立**的 fd：SCM_RIGHTS 里重复的 fd 会让服务端的
-        // fd_count 与 target 表对不上（参考实现同样是三条独立管道）。
-        let (out_r, out_w) = pipe()?;
-        let (err_r, err_w) = pipe()?;
-        let out_r = std::fs::File::from(out_r);
-        let err_r = std::fs::File::from(err_r);
-
-        // 整个命令（含轮询等待）共用一个截止时间。
-        let deadline = Instant::now() + timeout;
-        let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
-
         // argv 由 IEC 侧拼装：它需要一个 shell，让 `-lc` 语义（管道、
         // 重定向、通配符）由 mksh 提供，而不是我们解析。
-        let argv = ["sh", "-lc", command];
-        // PATH 必须是 fake root **内** 的路径：IEC 会把它重写到 fake root 下
-        // （UnderFakeRoot）。写成宿主绝对路径会被二次加前缀，反而找不到
-        // launcher。参考实现的默认值同样是 /usr/bin:/bin。
-        let env = vec![
-            "PATH=/bin:/usr/bin".to_string(),
-            "HOME=/".to_string(),
-            format!("IEC_JOB=mink-{}", std::process::id()),
-        ];
-        let request = encode_execute(&argv, cwd, &env, &[0, 1, 2]);
-        let fds = [stdin.as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()];
-        send_frame(&mut stream, OP_EXECUTE, &request, &fds)?;
+        let argv = ["sh".to_string(), "-lc".to_string(), command.to_string()];
+        let mut spawned = self.spawn(&argv, cwd, &base_env(), Vec::new(), None, timeout)?;
+        let deadline = Instant::now() + timeout;
+        let readers = Readers::start(
+            spawned.out.take(),
+            spawned.err.take(),
+            max_output,
+            max_output / 4,
+        );
 
-        let pid = {
-            let (op, body) = recv_frame(&mut stream)?;
-            if op != OP_EXECUTE {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("unexpected exec reply op={op}"),
-                ));
-            }
-            // 8 字节 = 拒绝执行，第 5..8 字节是 errno（见 exec/shim.c：
-            // PATH 找不到程序时用这个更长的应答，好让调用方拿到 ENOENT）。
-            if body.len() >= 8 {
-                let errno = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
-                return Err(io::Error::from_raw_os_error(errno as i32));
-            }
-            if body.len() < EXEC_PID_REPLY {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "exec reply named no process".to_string(),
-                ));
-            }
-            u32::from_be_bytes([body[0], body[1], body[2], body[3]])
-        };
+        let exit_code = self
+            .wait(&mut spawned.stream, spawned.pid, deadline)
+            .map_err(|error| {
+                // 超时或控制通道异常：子进程可能还在跑（死循环、长命令）。
+                // IEC 协议没有 kill 操作，同 UID 下 `SIGKILL` 是唯一兜底；
+                // 失败也无妨，至少当前工具调用已经返回。
+                kill(spawned.pid);
+                io::Error::new(
+                    error.kind(),
+                    format!("command did not finish within the timeout: {error}"),
+                )
+            })?;
 
-        // 父进程这侧的写端必须关掉，否则读端永远等不到 EOF。
-        drop(out_w);
-        drop(err_w);
-
-        // 两个管道分别读，避免一边写满把子进程堵死。读线程用通道回传：
-        // 先 join 会把“命令卡死”变成永久阻塞——子进程不退出就不会关闭
-        // stdout/stderr 写端，读线程永远等不到 EOF。
-        let (tx, rx) = std::sync::mpsc::channel::<(u8, Vec<u8>, bool, bool)>();
-        let out_tx = tx.clone();
-        std::thread::spawn(move || read_stream(out_r, max_output, 0, out_tx));
-        std::thread::spawn(move || read_stream(err_r, max_output / 4, 1, tx));
-
-        // 进程是否结束由控制通道确认（socket 上已有读写超时）。超时说明
-        // 命令没结束：直接报错，不再等输出，否则又是一次无限阻塞。
-        let exit_code = self.wait(&mut stream, pid, deadline).map_err(|error| {
-            // 超时或控制通道异常：子进程可能还在跑（死循环、长命令）。
-            // IEC 协议没有 kill 操作，同 UID 下 `SIGKILL` 是唯一兜底；
-            // 失败也无妨，至少当前工具调用已经返回。
-            //
-            // `raw > 0` 是硬性护栏：POSIX 里 `kill(0, SIGKILL)` 会杀掉**当前
-            // 进程组**（宿主 App 自己也在里面）。异常应答给出 pid == 0 时
-            // 宁可不杀，也不能把宿主带走。
-            if let Ok(raw) = i32::try_from(pid)
-                && raw > 0
-            {
-                // SAFETY: pid 来自 IEC 的 exec 应答，与宿主同一 PID 命名空间。
-                unsafe {
-                    libc::kill(raw, libc::SIGKILL);
-                }
-            }
-            io::Error::new(
-                error.kind(),
-                format!("command did not finish within the timeout: {error}"),
-            )
-        })?;
-
-        // 进程退出后再给输出一个有界收尾窗口：`cmd &` 之类的后台子进程会
-        // 继承并长期持有管道写端，不能无限等。
-        let drain_deadline = Instant::now() + Duration::from_secs(1);
-        let mut out_bytes = Vec::new();
-        let mut err_bytes = Vec::new();
-        let mut out_trunc = false;
-        let mut err_trunc = false;
-        let mut done = [false; 2];
-        while !(done[0] && done[1]) {
-            let Some(remaining) = drain_deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            match rx.recv_timeout(remaining) {
-                Ok((0, chunk, finished, truncated)) => {
-                    out_bytes.extend_from_slice(&chunk);
-                    out_trunc |= truncated;
-                    if finished {
-                        done[0] = true;
-                    }
-                }
-                Ok((_, chunk, finished, truncated)) => {
-                    err_bytes.extend_from_slice(&chunk);
-                    err_trunc |= truncated;
-                    if finished {
-                        done[1] = true;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
+        let (out_bytes, err_bytes, truncated) = readers.drain(Duration::from_secs(1));
         let mut collected = out_bytes;
         if !err_bytes.is_empty() {
             if !collected.is_empty() && !collected.ends_with(b"\n") {
@@ -186,7 +119,6 @@ impl IecClient {
             }
             collected.extend_from_slice(&err_bytes);
         }
-        let truncated = out_trunc || err_trunc;
 
         Ok(ShellOutcome {
             output: String::from_utf8_lossy(&collected).into_owned(),
@@ -195,12 +127,147 @@ impl IecClient {
         })
     }
 
-    /// 等待进程结束。
-    /// 轮询等待进程结束。
+    /// 直接执行 argv（不经过 shell），stdout/stderr 分开返回。
     ///
-    /// `OP_WAIT` 是**轮询**语义（`exec/shim.c` 的 state 只有 1 才表示退出，
-    /// 0 表示仍在运行）；只问一次就把状态当退出码会把长命令误判成瞬时成功。
-    fn wait(&self, stream: &mut UnixStream, pid: u32, deadline: Instant) -> io::Result<i32> {
+    /// 与桌面端的 `Command::new(prog).args(argv)` 等价：没有引号/转义问题，
+    /// `-c <script>` 这种大参数也能原样传过去。
+    ///
+    /// 超时不返回错误：杀掉子进程后把已经收到的输出当作结果交回（`timed_out`
+    /// 置真），与桌面后端的“部分输出 + 超时提示”一致。
+    pub fn run_argv(
+        &self,
+        argv: &[String],
+        cwd: &str,
+        max_output: usize,
+        timeout: Duration,
+    ) -> io::Result<SplitOutcome> {
+        let mut spawned = self.spawn(argv, cwd, &base_env(), Vec::new(), None, timeout)?;
+        let deadline = Instant::now() + timeout;
+        let readers = Readers::start(
+            spawned.out.take(),
+            spawned.err.take(),
+            max_output,
+            max_output,
+        );
+
+        let (exit_code, timed_out) = match self.wait(&mut spawned.stream, spawned.pid, deadline) {
+            Ok(code) => (code, false),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                kill(spawned.pid);
+                (-1, true)
+            }
+            Err(error) => {
+                kill(spawned.pid);
+                return Err(error);
+            }
+        };
+
+        // 被杀的进程不会体面退出：给它一个短窗口把管道里的尾巴收完。
+        let grace = if timed_out {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_secs(1)
+        };
+        let (out_bytes, err_bytes, truncated) = readers.drain(grace);
+        Ok(SplitOutcome {
+            stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
+            exit_code,
+            truncated,
+            timed_out,
+        })
+    }
+
+    /// 起一个子进程，把 stdio 接到管道上，`extra` 里的 fd 按各自的 target 号
+    /// 交给子进程（PTC 用它把控制 socket 传成 fd 3）。
+    pub fn spawn(
+        &self,
+        argv: &[String],
+        cwd: &str,
+        env: &[String],
+        extra: Vec<(OwnedFd, u32)>,
+        stdio: Option<(OwnedFd, OwnedFd)>,
+        timeout: Duration,
+    ) -> io::Result<Spawned> {
+        // stdio 可以被调用方接管（PTC 用：fd 0/1 接同一个 socketpair，走
+        // bootstrap 的 stdio 控制模式）。不接管时 stdin 给 /dev/null——
+        // 命令不读交互输入。
+        let (stdin, out_w, out_r) = match stdio {
+            Some((stdin, stdout)) => (stdin, stdout, None),
+            None => {
+                let stdin = std::fs::OpenOptions::new().read(true).open("/dev/null")?;
+                let (out_r, out_w) = pipe()?;
+                (stdin.into(), out_w, Some(out_r))
+            }
+        };
+        // 三个**各自独立**的 fd：SCM_RIGHTS 里重复的 fd 会让服务端的
+        // fd_count 与 target 表对不上（参考实现同样是三条独立管道）。
+        let (err_r, err_w) = pipe()?;
+
+        let mut targets: Vec<u32> = vec![0, 1, 2];
+        let mut raw: Vec<RawFd> = vec![stdin.as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()];
+        // extra 的所有权要活到 sendmsg 之后。
+        let mut keep: Vec<OwnedFd> = Vec::with_capacity(extra.len());
+        for (fd, target) in extra {
+            targets.push(target);
+            raw.push(fd.as_raw_fd());
+            keep.push(fd);
+        }
+
+        let mut stream = UnixStream::connect(&self.socket)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+
+        let request = encode_execute(argv, cwd, env, &targets);
+        send_frame(&mut stream, OP_EXECUTE, &request, &raw)?;
+        let pid = recv_pid(&mut stream)?;
+
+        // 父进程这侧的写端必须关掉，否则读端永远等不到 EOF。
+        drop(out_w);
+        drop(err_w);
+        drop(keep);
+        drop(stdin);
+
+        Ok(Spawned {
+            pid,
+            stream,
+            out: out_r.map(std::fs::File::from),
+            err: Some(std::fs::File::from(err_r)),
+        })
+    }
+
+    /// 收尾：等进程退出（到 `deadline` 还没退就杀），再收完两条管道。
+    ///
+    /// PTC 用：协议驱动的循环先跑完，这里只负责把子进程埋了并取回
+    /// stdout/stderr（bootstrap 的 traceback 走 stderr）。
+    pub fn reap(
+        &self,
+        spawned: &mut Spawned,
+        deadline: Instant,
+        grace: Duration,
+    ) -> (i32, Vec<u8>, Vec<u8>, bool) {
+        let readers = Readers::start(
+            spawned.out.take(),
+            spawned.err.take(),
+            4 * 1024 * 1024,
+            4 * 1024 * 1024,
+        );
+        let code = match self.wait(&mut spawned.stream, spawned.pid, deadline) {
+            Ok(code) => code,
+            Err(_) => {
+                kill(spawned.pid);
+                -1
+            }
+        };
+        let (out, err, truncated) = readers.drain(grace);
+        (code, out, err, truncated)
+    }
+
+    /// 等待进程结束（`OP_WAIT` 是轮询语义）。
+    ///
+    /// `exec/shim.c` 的 state 只有 1 才表示退出，0 表示仍在运行；只问一次就把
+    /// 状态当退出码会把长命令误判成瞬时成功。
+    pub fn wait(&self, stream: &mut UnixStream, pid: u32, deadline: Instant) -> io::Result<i32> {
         let mut body = Vec::with_capacity(4);
         body.extend_from_slice(&pid.to_be_bytes());
         loop {
@@ -230,10 +297,103 @@ impl IecClient {
     }
 }
 
-/// 流式读取一个管道：每读到一段就立刻发给宿主线程。
+/// 杀掉一个 IEC 子进程。
+///
+/// `pid > 0` 是硬性护栏：POSIX 里 `kill(0, SIGKILL)` 会杀掉**当前进程组**
+/// （宿主 App 自己也在里面）。
+pub fn kill(pid: u32) {
+    if let Ok(raw) = i32::try_from(pid)
+        && raw > 0
+    {
+        // SAFETY: pid 来自 IEC 的 exec 应答，与宿主同一 PID 命名空间。
+        unsafe {
+            libc::kill(raw, libc::SIGKILL);
+        }
+    }
+}
+
+fn base_env() -> Vec<String> {
+    // PATH 必须是 fake root **内** 的路径：IEC 会把它重写到 fake root 下
+    // （UnderFakeRoot）。写成宿主绝对路径会被二次加前缀，反而找不到
+    // launcher。参考实现的默认值同样是 /usr/bin:/bin。
+    vec![
+        "PATH=/bin:/usr/bin".to_string(),
+        "HOME=/".to_string(),
+        format!("IEC_JOB=mink-{}", std::process::id()),
+    ]
+}
+
+/// 两条输出管道的读线程。
 ///
 /// 不能只在 EOF 时一次性回传——后台子进程（`cmd &`）会继承写端并长期持有，
 /// 等 EOF 会把“命令已结束”变成“永远拿不到输出”。
+struct Readers {
+    rx: std::sync::mpsc::Receiver<(u8, Vec<u8>, bool, bool)>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+    /// 实际起了几条读线程：PTC 只接管 stderr 时只有一条，不能按两条等。
+    streams: usize,
+}
+
+impl Readers {
+    fn start(
+        out: Option<std::fs::File>,
+        err: Option<std::fs::File>,
+        cap_out: usize,
+        cap_err: usize,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<(u8, Vec<u8>, bool, bool)>();
+        let mut handles = Vec::new();
+        let mut streams = 0;
+        if let Some(out) = out {
+            let tx = tx.clone();
+            handles.push(std::thread::spawn(move || read_stream(out, cap_out, 0, tx)));
+            streams += 1;
+        }
+        if let Some(err) = err {
+            handles.push(std::thread::spawn(move || read_stream(err, cap_err, 1, tx)));
+            streams += 1;
+        }
+        Self {
+            rx,
+            handles,
+            streams,
+        }
+    }
+
+    /// 进程退出后再给输出一个有界收尾窗口。
+    fn drain(mut self, grace: Duration) -> (Vec<u8>, Vec<u8>, bool) {
+        let deadline = Instant::now() + grace;
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut truncated = false;
+        let mut done = [false; 2];
+        let mut seen = 0usize;
+        if self.streams == 0 {
+            return (out, err, truncated);
+        }
+        while seen < self.streams {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match self.rx.recv_timeout(remaining) {
+                Ok((stream, chunk, finished, clipped)) => {
+                    let slot = if stream == 0 { &mut out } else { &mut err };
+                    slot.extend_from_slice(&chunk);
+                    truncated |= clipped;
+                    if finished {
+                        done[stream as usize] = true;
+                        seen += 1;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        self.handles.clear();
+        (out, err, truncated)
+    }
+}
+
+/// 流式读取一个管道：每读到一段就立刻发给宿主线程。
 fn read_stream(
     mut reader: std::fs::File,
     cap: usize,
@@ -264,6 +424,7 @@ fn read_stream(
     // 终帧带上截断标志；宿主据此告诉模型输出被限制过。
     let _ = tx.send((stream, Vec::new(), true, truncated));
 }
+
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as RawFd; 2];
     // SAFETY: `fds` 是两个合法 `int` 的数组，pipe(2) 成功时填入两个 fd。
@@ -275,8 +436,31 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
+fn recv_pid(stream: &mut UnixStream) -> io::Result<u32> {
+    let (op, body) = recv_frame(stream)?;
+    if op != OP_EXECUTE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected exec reply op={op}"),
+        ));
+    }
+    // 8 字节 = 拒绝执行，第 5..8 字节是 errno（见 exec/shim.c：
+    // PATH 找不到程序时用这个更长的应答，好让调用方拿到 ENOENT）。
+    if body.len() >= 8 {
+        let errno = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+        return Err(io::Error::from_raw_os_error(errno as i32));
+    }
+    if body.len() < EXEC_PID_REPLY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "exec reply named no process".to_string(),
+        ));
+    }
+    Ok(u32::from_be_bytes([body[0], body[1], body[2], body[3]]))
+}
+
 /// `OP_EXECUTE` 的请求体。
-fn encode_execute(argv: &[&str], cwd: &str, env: &[String], targets: &[u32]) -> Vec<u8> {
+fn encode_execute(argv: &[String], cwd: &str, env: &[String], targets: &[u32]) -> Vec<u8> {
     // flags 必须为 0：EXEC_FLAG_WAIT 会让服务端按“替换调用方”的 execve 语义
     // 处理，而 app 进程不能替换自己（设备上 execve 本身也被禁），结果是
     // ENOEXEC。程序化调用一律走 fork + 显式 stdio（见 exec/exec_session.cpp）。
@@ -292,7 +476,7 @@ fn encode_execute(argv: &[&str], cwd: &str, env: &[String], targets: &[u32]) -> 
         body.extend_from_slice(&target.to_be_bytes());
     }
     // 字符串顺序：file, cwd, argv*, env*（全部 NUL 结尾）。
-    push_cstr(&mut body, argv.first().copied().unwrap_or("sh"));
+    push_cstr(&mut body, argv.first().map(String::as_str).unwrap_or("sh"));
     push_cstr(&mut body, cwd);
     for arg in argv {
         push_cstr(&mut body, arg);

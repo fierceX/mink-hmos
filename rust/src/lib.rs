@@ -26,9 +26,16 @@ static REGISTRY: OnceLock<std::sync::Mutex<Arc<Registry>>> = OnceLock::new();
 /// 重建 Registry 的闭包：restart_server 用它重新读取 `.minkrc`。
 static BUILD: OnceLock<Box<dyn Fn() -> Result<Registry> + Send + Sync>> = OnceLock::new();
 /// 当前 HTTP 服务的端口与任务句柄；重启时先 abort 再同端口重绑。
-static SERVER: OnceLock<std::sync::Mutex<Option<(u16, tokio::sync::watch::Sender<bool>, tokio::task::JoinHandle<()>)>>> = OnceLock::new();
+type ServerSlot = (
+    u16,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+);
+static SERVER: OnceLock<std::sync::Mutex<Option<ServerSlot>>> = OnceLock::new();
 static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 static HOME: OnceLock<PathBuf> = OnceLock::new();
+/// IEC socket：`probe_native_python` 用它跑 `python3 -V`（不再链进程内解释器）。
+static IEC_SOCKET: OnceLock<String> = OnceLock::new();
 fn rt() -> Result<&'static tokio::runtime::Runtime> {
     RUNTIME
         .get()
@@ -72,6 +79,10 @@ pub fn init(
         );
         if let Some(path) = &stdlib_zip {
             std::env::set_var("MINK_NATIVE_PYTHON_STDLIB", path);
+            // 没有 PYTHONHOME 时 CPython 会按 argv[0] 找 prefix，找不到就往
+            // stderr 打 "Could not find platform independent libraries"——
+            // 每次 `python3` 调用都会带上这两行噪声。指向运行时目录即可。
+            std::env::set_var("PYTHONHOME", PathBuf::from(&home).join("python-runtime"));
         }
         // 用户级配置：`load_user_layer` 读 `$MINK_HOME/.minkrc`（或 `$HOME`）。
         // 不设的话每个新工作区都必须自带一份 `.minkrc`，否则连 api_key 都
@@ -80,8 +91,18 @@ pub fn init(
         let _ = std::fs::create_dir_all(&config_home);
         std::env::set_var("MINK_HOME", &config_home);
         std::env::set_var("HOME", &config_home);
+        // 随包字体目录：IEC 的 `typst` 命令与 Python 的 guncat_fonts 共用。
+        // 子进程继承进程环境，所以在这里设一次，`Bash` 里的 typst 就能直接
+        // 找到字体（不用模型每次传 `--font-path`）。
+        std::env::set_var(
+            "MINK_FONTS_DIR",
+            PathBuf::from(&home).join("python-runtime").join("fonts"),
+        );
         // 手机端没有本机 shell，也不做 Goal：固定工具面，免得桌面配置里的
         // 开放工具集在设备上暴露一个永远跑不起来的工具。
+        let has_iec = iec_socket
+            .as_deref()
+            .is_some_and(|path| !path.trim().is_empty());
         let mut tools = vec![
             "Read",
             "Write",
@@ -94,16 +115,30 @@ pub fn init(
             "PlanDraft",
             "PlanConfirm",
             "PlanClear",
+            "SubAgent",
         ];
-        if stdlib_zip.is_some() {
+        if stdlib_zip.is_some() && has_iec {
+            // `Python` 与 `RunCode` 都是 shell 里的 `python3`（IEC 命令 `.so`）
+            // 起的子进程：没有 IEC 就没有它们。
             tools.push("RunCode");
-            // `Python` 工具：执行后端由 `with_python_backend` 注入。
             tools.push("Python");
         }
         // 网页搜索/读取：走 DeepSeek 的 `/v1/tools/` 端点（`[web] client = true`
         // 才会在工具面里暴露；关闭时 surface 会自动隐藏）。
         tools.push("WebSearch");
         tools.push("WebFetch");
+        // MCP 元工具（手机端只走 Meta 模式；stdio 在设备上不可用）。
+        //
+        // 只在真的有 MCP 配置时挂进白名单：没有 `mcp.json` 时 hub 不会注册这些
+        // 工具，白名单里留一个不存在的名字会让**每个新会话**都建不起来
+        // （`unknown tool 'McpSearchTools' in enabled_tools`）。
+        if mcp_configured(&config_home) {
+            tools.push("McpSearchTools");
+            tools.push("McpCallTool");
+            tools.push("McpListResources");
+            tools.push("McpReadResource");
+            tools.push("McpGetPrompt");
+        }
         // 手机端没有本机 bash，但 IEC 执行核提供了真正的 shell；
         // 执行后端由 `with_shell_backend` 注入，工具名仍是 `Bash`。
         if iec_socket
@@ -120,89 +155,96 @@ pub fn init(
         .build()
         .map_err(|error| Error::from_reason(format!("cannot start tokio runtime: {error}")))?;
     let _ = HOME.set(PathBuf::from(&home));
+    if let Some(socket) = iec_socket.as_deref().filter(|path| !path.trim().is_empty()) {
+        let _ = IEC_SOCKET.set(socket.to_string());
+    }
     let build_home = PathBuf::from(&home);
-    let build_config_home = build_home.join("home");
     let build_model = model.clone();
     let build_stdlib = stdlib_zip.clone();
     let build_iec = iec_socket.clone();
     let build = move || -> Result<Registry> {
         let home = build_home.clone();
-        let config_home = build_config_home.clone();
         let model = build_model.clone();
         let stdlib_zip = build_stdlib.clone();
         let iec_socket = build_iec.clone();
-        let mut registry =
-            Registry::new_with_user_layer(home, model, max_running as usize).map_err(
-                |error| Error::from_reason(format!("cannot load user configuration: {error}")),
-            )?;
-    // 图片输入默认关闭；显式注入胜过配置文件与环境变量，否则上传图片 400、
-    // `Read` 也不会读图。
-    //
-    // 视觉模型清单以 `[provider] vision_models`（`.minkrc`）为准：这里只在
-    // **未声明**时补一份默认值，避免旧安装（播种过的配置里没有该字段）升级
-    // 后图片能力意外失效；用户写了就原样生效。
-    let vision_models = if configured_vision_models(&config_home).is_some() {
-        None
-    } else {
-        Some(
-            [
-                "deepseek-flash",
-                "deepseek-v4-flash",
-                "deepseek-v4-pro",
-                "deepseek-v4-flash-vision-exp",
-            ]
-            .iter()
-            .map(|model| (*model).to_string())
-            .collect::<Vec<_>>(),
-        )
-    };
-    registry = registry.with_agent_layer(mink_server::session::agent_config::AgentConfig {
-        vision_models,
-        ..Default::default()
-    });
-    // 图片输入默认关闭（`Config.image_input` 为 `None`）；显式注入胜过
-    // 配置文件与环境变量，否则上传图片 400、`Read` 也不会读图。
-    registry = registry.with_image_input(mink::runtime::ImageInputCapability::OpenAiChatImageUrl(
-        Default::default(),
-    ));
-    if let Some(socket) = iec_socket.filter(|path| !path.trim().is_empty()) {
-        // 设备禁止 execve，`Bash` 由 IEC 执行核在 fork 的子进程里 dlopen
-        // 命令 `.so` 跑；这里只把执行后端换成 IEC。
-        let client = iec::IecClient::new(socket);
+        let mut registry = Registry::new_with_user_layer(home, model, max_running as usize)
+            .map_err(|error| {
+                Error::from_reason(format!("cannot load user configuration: {error}"))
+            })?;
+        let mut iec_client: Option<Arc<iec::IecClient>> = None;
+        // 图片输入默认关闭；显式注入胜过配置文件与环境变量，否则上传图片 400、
+        // `Read` 也不会读图。
+        //
+        // 视觉模型清单以 `[provider] vision_models`（`.minkrc`）为准：这里注入的
+        // 是**默认值层**（`with_user_layer_overlay`）——文件声明了就文件胜出，
+        // 没声明才用这份；而且每次保存配置触发的 reload 都会重放它，不会失效。
         registry =
-            registry.with_shell_backend(Arc::new(shell_backend::IecShellBackend::new(client)));
-    }
-    if let Some(path) = &stdlib_zip {
-        // `Python` 工具：进程内嵌 CPython，直接执行脚本。
-        registry = registry.with_python_backend(Arc::new(
-            python_backend::NativePythonBackend::new(path.clone()),
-        ));
-        // PTC 的 RunCode：同一解释器，协议另接（bootstrap.py 控制通道）。
-        let config = mink::runtime::ptc::PtcConfig::default();
-        registry = registry.with_ptc_runtime(Arc::new(native_py::NativePythonPtcRuntime::new(
-            config,
-            path.clone(),
-        )));
-    }
+            registry.with_user_layer_overlay(mink_server::session::agent_config::AgentConfig {
+                vision_models: Some(default_vision_models()),
+                ..Default::default()
+            });
+        // 图片输入不再由宿主钉死：能力由 `.minkrc` 的 `provider.image_input`
+        // 决定，没写时看 `vision_models` 是否含当前模型（白名单默认值由
+        // `with_user_layer_overlay` 注入）。设置页的「支持读图」开关就是写它。
+        if let Some(socket) = iec_socket.filter(|path| !path.trim().is_empty()) {
+            // 设备禁止 execve，`Bash` 由 IEC 执行核在 fork 的子进程里 dlopen
+            // 命令 `.so` 跑；这里只把执行后端换成 IEC。
+            iec_client = Some(Arc::new(iec::IecClient::new(socket)));
+        }
+        if let Some(client) = &iec_client {
+            registry = registry.with_shell_backend(Arc::new(shell_backend::IecShellBackend::new(
+                client.clone(),
+            )));
+        }
+        if stdlib_zip.is_some()
+            && let Some(client) = &iec_client
+        {
+            // `Python` 工具：与桌面端同构的 `python3 -B -W ignore -c`，
+            // 每次一个干净的子进程。
+            registry = registry.with_python_backend(Arc::new(
+                python_backend::NativePythonBackend::new(client.clone()),
+            ));
+            // PTC 的 RunCode：同一个 `python3`，控制通道走 fd 3。
+            let config = mink::runtime::ptc::PtcConfig::default();
+            registry = registry.with_ptc_runtime(Arc::new(native_py::NativePythonPtcRuntime::new(
+                config,
+                client.clone(),
+            )));
+        }
         Ok(registry)
     };
-    let registry = build()?;
+    let registry = Arc::new(build()?);
     let _ = BUILD.set(Box::new(build));
     let _ = RUNTIME.set(runtime);
-    let _ = REGISTRY.set(std::sync::Mutex::new(Arc::new(registry)));
+    let _ = REGISTRY.set(std::sync::Mutex::new(registry.clone()));
+    // MCP 连接不能阻塞冷启动：远端 HTTP 超时由后台任务自己收尾。
+    if let Some(runtime) = RUNTIME.get() {
+        let registry = registry.clone();
+        runtime.spawn(async move {
+            if let Err(error) = registry.init_mcp_from_user_layer().await {
+                eprintln!("[mink-mobile] mcp init failed: {error}");
+            }
+        });
+    }
     Ok(())
 }
 
-/// 用户层 `.minkrc` 里是否显式声明了 `[provider] vision_models`。
+/// 用户层是否配了 MCP。
 ///
-/// 返回 `Some` 表示用户已给出清单（可能为空，表示禁用图片），此时不得用
-/// 默认值覆盖；解析失败交给 `Registry::new_with_user_layer` 报错，这里只
-/// 负责"有没有"。
-fn configured_vision_models(config_home: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(config_home.join(".minkrc")).ok()?;
-    mink::config_file::parse_config_file(&text)
-        .ok()
-        .and_then(|file| file.provider.vision_models)
+/// `mink-mcp` 读的是 `<home>/.mink/mcp.json`（home 已经指向 `.mink` 时则是
+/// `<home>/mcp.json`）。两个位置任一存在就算配了。
+fn mcp_configured(config_home: &Path) -> bool {
+    config_home.join(".mink").join("mcp.json").is_file() || config_home.join("mcp.json").is_file()
+}
+
+/// 移动端默认的视觉模型清单（旧安装的配置里没有 `vision_models` 字段）。
+///
+/// 只留 `deepseek-flash` 一项：这是明确支持读图的模型。以前那份四项列表里
+/// `deepseek-v4-pro` 之类的模型其实不一定支持视觉，带图请求会被 provider 拒掉；
+/// 用户需要别的模型读图时，在设置页打开「支持读图」开关即可（写
+/// `provider.image_input = "on"`，与模型无关）。
+fn default_vision_models() -> Vec<String> {
+    vec!["deepseek-flash".to_string()]
 }
 
 /// 解析默认工作区根：原生应用设置里的 `workspace_root`，否则沙箱内 `workspace`。
@@ -291,51 +333,44 @@ pub fn restart_server() -> Result<u32> {
         let runtime = rt()?;
         // SSE 是长连接，优雅关闭会等它们自然结束；给 800ms 窗口后强制 abort，
         // 否则 NAPI 会一直阻塞在等待上。
-        let _ = runtime.block_on(async {
+        runtime.block_on(async {
             let _ = tokio::time::timeout(std::time::Duration::from_millis(800), handle).await;
         });
         abort.abort();
-        let _ = runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(120)));
+        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(120)));
     }
-    let registry = build()?;
+    let registry = Arc::new(build()?);
     *REGISTRY
         .get()
         .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))?
         .lock()
-        .expect("registry lock") = Arc::new(registry);
+        .expect("registry lock") = registry.clone();
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(async move {
+            let _ = registry.init_mcp_from_user_layer().await;
+        });
+    }
     start_server()
 }
 
 /// 热重载用户配置：重新读 `.minkrc`，只影响之后新建的会话。
+///
+/// 视觉模型默认值是注册在 Registry 里的 overlay，reload 会自动重放，
+/// 这里不需要再手动合并一次。
 #[napi]
 pub fn reload_config() -> Result<()> {
     let registry = registry()?;
     registry
         .reload_user_layer()
         .map_err(|error| Error::from_reason(format!("reload config failed: {error}")))?;
-    let config_home = HOME
-        .get()
-        .ok_or_else(|| Error::from_reason("mink home not initialised"))?
-        .join("home");
-    let vision_models = if configured_vision_models(&config_home).is_some() {
-        None
-    } else {
-        Some(
-            [
-                "deepseek-flash",
-                "deepseek-v4-flash",
-                "deepseek-v4-pro",
-                "deepseek-v4-flash-vision-exp",
-            ]
-            .iter()
-            .map(|model| (*model).to_string())
-            .collect::<Vec<_>>(),
-        )
-    };
-    registry.merge_agent_layer(mink_server::session::agent_config::AgentConfig {
-        vision_models,
-        ..Default::default()
-    });
+    if let Some(runtime) = RUNTIME.get() {
+        let registry = registry.clone();
+        runtime.spawn(async move {
+            if let Err(error) = registry.reload_mcp().await {
+                eprintln!("[mink-mobile] mcp reload failed: {error}");
+            }
+        });
+    }
     Ok(())
 }
 
@@ -368,8 +403,17 @@ pub fn start_server() -> Result<u32> {
         cwd: state.cwd.clone(),
         shutdown: shutdown_tx.clone(),
     });
-    let app = mink_server::api::api_routes(state)
-        .fallback_service(mink_server::web_assets::embedded_serve.into_service());
+    // Host/Origin 守卫：只允许 loopback 的 Host；非只读请求里，
+    // `Sec-Fetch-Site: cross-site` 或对不上的 `Origin` 直接 403。
+    // 之前这里没装（`apply_security_layer` 只在 mink-server 的 bin 里调用），
+    // 等于同机任何应用都能 POST 到 loopback 端口改配置、发指令。
+    let guard =
+        Arc::new(mink_server::api::middleware::HostGuardConfig::from_bind_host("127.0.0.1", None));
+    let app = mink_server::api::middleware::apply_security_layer(
+        mink_server::api::api_routes(state)
+            .fallback_service(mink_server::web_assets::embedded_serve.into_service()),
+        guard,
+    );
 
     let runtime = rt()?;
     let requested = PORT.load(std::sync::atomic::Ordering::SeqCst);
@@ -396,7 +440,9 @@ pub fn start_server() -> Result<u32> {
     eprintln!("[mink-mobile] http server on 127.0.0.1:{port} (rebind={requested})");
     let handle = runtime.spawn(async move {
         if let Err(error) = axum::serve(listener, app)
-            .with_graceful_shutdown(async move { let _ = shutdown_rx.changed().await; })
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.changed().await;
+            })
             .await
         {
             eprintln!("[mink-mobile] http server stopped: {error}");
@@ -434,15 +480,30 @@ pub fn validate_config(text: String) -> String {
     }
 }
 
-/// 原生 CPython：解释器编成随包签名的 `.so`，在应用进程内直接跑。
+/// 随包 CPython 的版本：跑一次 shell 里的 `python3 -V`。
 ///
-/// 不需要 JIT、不需要可执行页、也不需要 `execve`——这是受限平台上最直接
-/// 的 Python 形态。`stdlib_zip` 指向 CPython 标准库 zip（zipimport）。
+/// 解释器不再链进宿主进程（`Python` / `RunCode` 都走 `python3` 子进程），
+/// 所以这里也走同一条路，避免为了一个版本号把整个解释器加载进 app。
 #[napi]
 #[cfg(target_env = "ohos")]
-pub fn probe_native_python(stdlib_zip: String) -> Result<String> {
-    native_py::interpreter_version(&stdlib_zip)
-        .map_err(|error| Error::from_reason(error.to_string()))
+pub fn probe_native_python(_stdlib_zip: String) -> Result<String> {
+    let socket = IEC_SOCKET
+        .get()
+        .cloned()
+        .ok_or_else(|| Error::from_reason("IEC runtime not initialised"))?;
+    let client = iec::IecClient::new(socket);
+    let argv = vec!["python3".to_string(), "-V".to_string()];
+    let outcome = client
+        .run_argv(&argv, "/", 64 * 1024, std::time::Duration::from_secs(15))
+        .map_err(|error| Error::from_reason(format!("cannot run python3: {error}")))?;
+    if outcome.exit_code != 0 {
+        return Err(Error::from_reason(format!(
+            "python3 -V exited {}: {}",
+            outcome.exit_code,
+            outcome.stderr.trim()
+        )));
+    }
+    Ok(outcome.stdout.trim().to_string())
 }
 
 /// 非 ohos 目标（桌面 `--all-features` 检查）没有可链接的解释器。

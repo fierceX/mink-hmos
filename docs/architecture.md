@@ -22,7 +22,7 @@
 │   tokio 多线程运行时 · Registry · 启动参数                   │
 ├───────────────────────────────────────────────────────────┤
 │ mink-server（会话层 + REST/SSE） → mink-core（agent 内循环） │
-│   工具执行：IEC shell · 内嵌 CPython · PTC                   │
+│   工具执行：IEC shell · python3 子进程 · PTC               │
 └───────────────────────────────────────────────────────────┘
 ```
 
@@ -30,14 +30,15 @@
 
 ## 启动序列
 
-`Index.boot()` 按顺序做六件事，任何一步失败都会把错误显示在加载页：
+`Index.boot()` 按顺序做七件事，任何一步失败都会把错误显示在加载页：
 
 1. 建工作区目录（`<filesDir>/workspace`）。
 2. 播种用户级配置：`rawfile/minkrc` → `<filesDir>/home/.minkrc`，**只在文件不存在时写**。
-3. 准备 Python 运行时：把 `rawfile/python312.zip` / `site-packages.zip` / `extras.zip` 解到 `<filesDir>/python-runtime`，写 `.ready` 标记。
-4. 初始化 IEC 执行核（fake root、launcher、toybox applet）。
-5. `mink.init(home, model, 2, stdlib, iecSocket)`：Rust 侧建 Registry、注入后端、起 tokio 运行时。
-6. `mink.startServer()` 返回端口，ArkWeb 加载 `http://127.0.0.1:<port>`。
+3. 准备 Python 运行时：把 `rawfile/python312.zip` / `site-packages.zip` / `extras.zip` 解到 `<filesDir>/python-runtime`，写 `.ready` 标记；同时把 `rawfile/fonts.zip` 解到 `python-runtime/fonts/`。
+4. 播种全局指令：`rawfile/AGENTS.md` → `<filesDir>/.mink/AGENTS.md`（设备环境与 `typst` 用法，只在文件不存在时写）。
+5. 初始化 IEC 执行核（fake root、launcher、toybox applet）。
+6. `mink.init(home, model, 2, stdlib, iecSocket)`：Rust 侧建 Registry、注入后端、起 tokio 运行时。
+7. `mink.startServer()` 返回端口，ArkWeb 加载 `http://127.0.0.1:<port>`。
 
 ## 请求链路
 
@@ -68,21 +69,47 @@ Web 工作台 ── POST /api/sessions/{id}/turn ──► mink-server
 - 整体共享一个截止时间；超时后 `SIGKILL` 兜底（`pid > 0` 才杀，避免误伤进程组）。
 - stdout/stderr 由独立线程流式回传，进程退出后再给 1 秒收尾窗口——`cmd &` 的后台子进程不会拖住返回。
 
-### `Python` → 内嵌 CPython
+### `Python` → `python3` 子进程
 
-`libpython3.12.so` 随包分发，`NativePythonBackend` 在进程内 `PyRun_String` 执行脚本，复用同一套 GIL 与包装器：
+与桌面端的 `ProcessPythonBackend` 同构：每次调用起一个 `python3 -B -W ignore -c <script>`
+子进程（`NativePythonBackend` → IEC → `libpycli.so`）。
 
-- 相对路径的 `open` 绑定到会话 cwd（**不改进程 cwd**）。
-- 死循环由 trace 钩子按截止时间抛 `TimeoutError`。
-- 输出按 UTF-8 字符边界截断。
+- **状态天然隔离**：`sys.modules`、`os.environ`、cwd、打开的 fd 都是新的，
+  一次调用改的全局状态不会漏到下一次。
+- **崩溃不伤宿主**：脚本里的 `os._exit()`、C 扩展段错误只带走子进程。
+- **超时可杀**：IEC 收不到退出就 `SIGKILL`，不靠 `sys.settrace` 钩子。
+- 需要相对路径时由子进程 `chdir` 到会话 cwd（`pre_exec` 那一步在 `libpycli` 里）。
 
-### `RunCode` → PTC
+### `RunCode` → PTC（同样是子进程）
 
-`NativePythonPtcRuntime` 复用 mink 的 `bootstrap.py`：
+`NativePythonPtcRuntime` 复用 mink 的 `bootstrap.py`，控制通道走 **stdio**
+（`MINK_PTC_STDIO_CTRL=1`，与 WASI 后端同一模式；IEC 只接受 stdio 三个 fd，
+`MINK_PTC_CTRL_FD=3` 会被服务端以 EINVAL 拒绝）：
 
-- 以非 `__main__` 名字加载源码，显式把控制流的两个 fd 交给 `run_embedded(reader, writer)`。
-- 嵌入模式保留宿主 cwd、环境与共享解释器的 `sys.stdout` / `sys.modules`；脚本输出、`print`、`sys` 与相对 `open` 都按运行隔离，`workspace` 暴露项目目录。
-- `Python` 工具从 PTC 绑定里移除——内嵌解释器是单例且运行期间持有锁，嵌套调用会自锁。
+- 宿主建 socketpair，子进程那端的两个 dup 接 fd 0 / fd 1，宿主那端跑 `drive_bootstrap`。
+- 工具调用、输出限额、`done` 帧都在 bootstrap 协议里，不依赖宿主解释器。
+- 协议结束后收尸；不退（紧循环、卡在 C 扩展里）就 `SIGKILL`。
+- 因为不再共用进程内解释器，PTC 里的 `tools.Python` 也不会自锁。
+
+## PDF 输出：`typst` 命令
+
+设备上没有 LaTeX、Chrome、pandoc，也不能执行外部二进制——所以排版能力随包提供：
+`rust/typst-cmd` 编出一个 IEC 命令 `.so`（`libtypst.so`，入口 `iec_typst_main`），
+由 `Bash` 直接调用：
+
+```
+typst compile 报告.typ -o 报告.pdf
+```
+
+- **没有 fork 之外的额外进程**：IEC 本来就在 `fork` 出的子进程里 `dlopen` 命令，
+  typst 只是其中一个命令；进程退出后内存整块回收，不占宿主。
+- **入口是 C ABI**：launcher 写的是 arity 2，所以导出
+  `int iec_typst_main(int argc, char **argv)`；内部 `catch_unwind` 把 panic 变成退出码 101，
+  不调 `std::process::exit()`——进程收尾归 IEC。
+- **字体只认随包目录**：`<filesDir>/python-runtime/fonts/`（宿主在 `init()` 里把它
+  注入成 `MINK_FONTS_DIR`，`TYPST_FONT_PATHS` 可覆盖），与 Python 侧的
+  matplotlib/Pillow 共用同一份，子集嵌入 PDF。
+- **不落临时文件**：沙箱里 `/tmp` 有意不存在，PDF/PNG 在内存里生成后直接写目标路径。
 
 ## 原生 ↔ Web 边界
 
@@ -110,8 +137,8 @@ window.minkNative?.openWorkspaceFiles?.() // 打开原生目录树
 | `<filesDir>/home/.minkrc` | 用户级配置（首次启动播种，之后不覆盖） |
 | `<filesDir>/home/app-settings.json` | 原生设置：工作区根目录 |
 | `<filesDir>/workspace` | 默认工作区 |
-| `<filesDir>/python-runtime/` | 解压后的标准库、三方包与 C 扩展 |
-| `<filesDir>/.mink/` | 会话元数据、图片缓存、artifacts |
+| `<filesDir>/python-runtime/` | 解压后的标准库、三方包与 C 扩展；`fonts/` 是 typst 与 matplotlib 共用的字体 |
+| `<filesDir>/.mink/` | 会话元数据、图片缓存、artifacts；`AGENTS.md` 是全局指令（首次启动播种） |
 
 会话层在 `<filesDir>` 下的项目目录里保存 `conversation.jsonl`、`todos.json` 等，与桌面版同一套结构。
 
@@ -121,9 +148,26 @@ window.minkNative?.openWorkspaceFiles?.() // 打开原生目录树
 - `onForeground`：立即停止长时任务。
 - `onBackPress`：有 WebView 历史时回退并消费事件，否则交回系统。
 
+## 配置分层与设置页
+
+两层 `.minkrc`，作用域由服务端解析，客户端不传路径：
+
+| 层 | 文件 | 入口 | 生效时机 |
+|---|---|---|---|
+| 用户级 | `<filesDir>/home/.minkrc`（桌面 `~/.minkrc`） | 原生页「导入配置文件」；Web 设置 `scope=user` | 保存即热重载，**新会话生效** |
+| 工作区级 | `<workspace>/.minkrc` | Web 设置 `scope=workspace` | 新建会话时读取，覆盖用户层 |
+
+Web 设置（`apps/web` 的 `ProviderSettings`）是跨端同一份组件：`GET/PUT /api/config?scope=user`
+由 `mink-server` 按 `$MINK_HOME`（手机上是 `<filesDir>/home`）定位用户层，写完直接调
+`Registry::reload_user_layer()`。
+
+宿主的增量注入（手机端的 vision 模型默认值）注册成 `with_user_layer_overlay`：
+合并方向是"用户层在上"，而且 reload 会重放它。图片输入能力**不再由宿主注入**：`provider.image_input`
+优先，没写时看 `vision_models` 是否含当前模型，所以设置页的开关改完对新会话立即生效。
+
 ## 安全边界
 
-- HTTP 只绑 `127.0.0.1`；`mink-server` 的中间件校验 `Host`、非只读请求的 `Origin` / `Sec-Fetch-Site`。
+- HTTP 只绑 `127.0.0.1`；`start_server` 装上 `apply_security_layer`（`HostGuardConfig::from_bind_host("127.0.0.1")`）：只允许 loopback 的 `Host`，非只读请求里 `Sec-Fetch-Site: cross-site` 或对不上的 `Origin` 直接 403。
 - 普通文件上传用排他发布（`persist_noclobber`，沙箱不支持 `linkat` 时降级 `O_CREAT|O_EXCL`），同名 409，不跟随符号链接。
 - `.minkrc` 的正文读取在文件接口里返回 403；配置保存用 0600 临时文件原子替换。
 - 工作区路径必须绝对；`GET /api/workspace` 只校验不建目录，建目录走 `POST`。

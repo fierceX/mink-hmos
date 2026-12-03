@@ -76,6 +76,9 @@ struct Index {
    * - 标准库 / 三方纯 Python 包 / XlsxWriter 是 zip：zipimport 能直接用，复制即可。
    * - `extras.zip` 必须解压成目录：numpy/pandas/docx 的数据文件靠
    *   `os.path` 定位，zip 内路径一律 False。
+   * - `fonts.zip` 解到 `runtime/fonts/`：中文字体是 IEC 的 `typst` 命令与
+   *   matplotlib/Pillow 共用的，`guncat_fonts` 就是在 python312.zip 同级找
+   *   `fonts/`，所以这个位置不能改。
    * - C 扩展（含 numpy/pandas/scipy 的 `.so`）在 app 的 lib 目录，
    *   那是设备上唯一允许 `dlopen` 的位置，直接写进 `PYTHONPATH`。
    */
@@ -129,6 +132,28 @@ struct Index {
           fileIo.unlinkSync(`${runtime}/extras.zip`);
         }
       }
+      // 字体：IEC 的 `typst` 命令与 Python 的 matplotlib/Pillow 共用同一份。
+      // 位置固定为 `runtime/fonts/`（`guncat_fonts` 在 python312.zip 同级找它）。
+      // 完成标记放在目录里：解压到一半被强停时目录已存在、字体却不全，
+      // 只看目录会让一次失败永久生效。
+      const fontsDir = `${runtime}/fonts`;
+      const fontsReady = `${fontsDir}/.ready`;
+      if (!fileIo.accessSync(fontsReady)) {
+        if (copyRaw('fonts.zip')) {
+          try {
+            fileIo.mkdirSync(fontsDir, true);
+          } catch (e) {
+            // 已存在。
+          }
+          console.info('[mink-app] unpacking fonts.zip');
+          await zlib.decompressFile(`${runtime}/fonts.zip`, fontsDir);
+          fileIo.unlinkSync(`${runtime}/fonts.zip`);
+          const handle = fileIo.openSync(fontsReady,
+            fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+          fileIo.writeSync(handle.fd, '1');
+          fileIo.closeSync(handle);
+        }
+      }
       if (!fileIo.accessSync(marker)) {
         const handle = fileIo.openSync(marker, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
         fileIo.writeSync(handle.fd, '1');
@@ -148,6 +173,33 @@ struct Index {
     ].join(':');
   }
 
+  /**
+   * 首次启动播种用户级 `AGENTS.md`（`<home>/.mink/AGENTS.md`）。
+   *
+   * 模型不知道"手机上不能 execve、有 typst 没有 LaTeX"这些事，靠这份文件补齐；
+   * mink 会把 `<home>/.mink/AGENTS.md` 作为全局指令注入每个会话。只在不存在时写：
+   * 用户改过就不再覆盖。
+   */
+  private seedInstructions(home: string): void {
+    const dir = `${home}/.mink`;
+    const target = `${dir}/AGENTS.md`;
+    try {
+      if (fileIo.accessSync(target)) {
+        return;
+      }
+      fileIo.mkdirSync(dir, true);
+      const data = getContext(this).resourceManager.getRawFileContentSync('AGENTS.md');
+      const file = fileIo.openSync(
+        target,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+      );
+      fileIo.writeSync(file.fd, data.buffer as ArrayBuffer);
+      fileIo.closeSync(file);
+    } catch (e) {
+      console.info(`[mink-app] seed AGENTS.md failed: ${(e as BusinessError).message}`);
+    }
+  }
+
   private async boot(): Promise<void> {
     const home = getContext(this).filesDir;
     const workspace = `${home}/workspace`;
@@ -155,6 +207,7 @@ struct Index {
       if (!fileIo.accessSync(workspace)) {
         fileIo.mkdirSync(workspace, true);
       }
+      this.seedInstructions(home);
 
       // 原生 CPython：解释器随包（libpython3.12.so），运行时全套（标准库 /
       // 三方包 / C 扩展）释放到沙箱后作为 PYTHONPATH 交给 Rust 侧。

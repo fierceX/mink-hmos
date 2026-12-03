@@ -1,5 +1,53 @@
 # Changelog
 
+## 未发布
+
+设置页跨端。
+
+- Web 设置（`ProviderSettings`）新增「配置作用域」：用户级 / 当前工作区。用户级写完
+  由服务端热重载，相当于原来的「导入配置文件」，但桌面与手机同一份组件
+- `/api/config` 支持 `?scope=user`（mink-server）：路径由 `$MINK_HOME` 解析，
+  写入后调 `Registry::reload_user_layer()`；缺省仍是工作区，老调用方不受影响
+- `Registry` 新增 `with_user_layer_overlay` / `set_user_layer_overlay`：宿主注入的
+  默认值（如手机端的 vision 模型）在 reload 后自动重放，且文件声明优先
+- 手机端的 `start_server` 补上 Host/Origin 守卫（之前没装，同机应用可直接调 loopback 端口）
+- 设置页可视化表单：模型（文本框）/ 接口地址 / API Key / 支持读图 / 思考等级，字段级
+  `PATCH /api/config` 只改这几项，注释和其它段落原样保留；`generation` 与
+  `http_timeout_secs` 不放进表单
+- 读图能力不再由宿主注入（删掉 `with_image_input`）：`provider.image_input` 优先，
+  没写时看 `vision_models`；默认白名单只保留 `deepseek-flash`
+
+PDF 输出。
+
+- 新增 IEC 命令 `typst`（`rust/typst-cmd` → `libtypst.so`）：`.typ` → PDF/PNG，
+  中文子集内嵌，支持 PDF/A 与页范围；入口 `iec_typst_main`，不依赖 `execve`
+- 随包字体 `fonts.zip`（思源黑体 + DejaVu Sans Mono）解到 `python-runtime/fonts/`：
+  typst 与 matplotlib/Pillow 共用；顺带修好此前 matplotlib 中文变方块的问题
+- 首次启动播种 `<filesDir>/.mink/AGENTS.md`：把「无 execve / 无 LaTeX / 有 typst」
+  写进全局指令，模型不用猜设备能力
+- 修：MCP 元工具只在真的存在 `mcp.json` 时才进 `MINK_ENABLED_TOOLS`。之前无条件
+  写入，全新安装（无 MCP 配置）时每个新会话都报 `unknown tool 'McpSearchTools'`
+- 字体目录改由宿主注入 `MINK_FONTS_DIR`：应用 `filesDir` 实际是
+  `<…>/haps/entry/files`，写死的 `/data/storage/el2/base/files` 找不到字体
+- 修：shell 里的 `python3` 改用自编的 `libpycli.so`（`native/pycmd.c`）。
+  参考项目的 `libpycmd.so` 只是连 `py-runner.sock` 的 socket 桩，本应用没那个
+  runner，`Bash` 里调 `python3` 必然 127；现在它是真正的命令行解释器
+- `Python` / `RunCode` 不再共用宿主进程内的解释器，改成同一个 `python3` 子进程
+  （与桌面端同构）：`Python` 是 `python3 -B -W ignore -c <script>`，`RunCode` 是
+  `python3 -c <bootstrap>` + stdio 控制通道。状态天然隔离、崩溃不伤 app、超时直接
+  `SIGKILL`，PTC 里的 `tools.Python` 也不再自锁
+
+## 0.1.2 (2026-12-01)
+
+MCP 支持。
+
+- 接入 `mink-server` 的 `mcp-http`：支持 Streamable HTTP MCP，不引入 stdio/process-wrap
+- 冷启动后台初始化 `$MINK_HOME/.mink/mcp.json`，不阻塞首屏
+- 配置热重载时同步 `reload_mcp()`
+- 工具白名单加入 5 个 MCP 元工具（McpSearchTools / McpCallTool / McpListResources / McpReadResource / McpGetPrompt）
+- 放开 `SubAgent`：子代理与主代理共用同一运行时，工具面沿用本机白名单
+- 深色模式对比度：设置页与文件页改用系统语义色（`ohos_id_color_*`），随浅色/深色主题自动切换
+
 ## 0.1.1 (2026-12-01)
 
 配置与交互修复。

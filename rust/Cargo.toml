@@ -17,7 +17,7 @@ crate-type = ["cdylib"]
 # 固定到 mink v0.11.0 这个已发布 tag；本地开发用下方 `[patch]` 覆盖成路径
 # 依赖，改 mink 立即生效。
 mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", features = ["web-api"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["web-api", "mcp-http"] }
 
 axum = "0.8"
 ctor = "0.2"
@@ -35,6 +35,15 @@ tokio = { version = "1", features = ["full"] }
 [patch."https://github.com/fierceX/mink.git"]
 mink-core = { path = "../../mink/crates/mink-core" }
 mink-server = { path = "../../mink/crates/mink-server" }
+mink-mcp = { path = "../../mink/crates/mink-mcp" }
+
+# `typst` 命令是独立 crate（产出 libtypstcmd.so，随包成 libtypst.so）：它不依赖
+# mink，也不该跟着桥接层一起编。转成 workspace 只为共用一份 lock 与 release
+# profile；`default-members` 让 `make so` 的 `cargo build` 仍然只编桥接层，
+# 不会白编 typst 那两百多个依赖。
+[workspace]
+members = ["typst-cmd"]
+default-members = ["."]
 
 # 与 mink 仓库的 release profile 保持一致：体积敏感（移动端随包分发），
 # 但 panic 保持 unwind——嵌入宿主需要 catch_unwind 把第三方库的 panic

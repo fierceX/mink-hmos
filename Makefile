@@ -13,25 +13,50 @@ DEVICE ?=
 
 # Rust 交叉编译需要的环境：链接器、sysroot，以及随包的 libpython。
 # 用 `env VAR=value ... cargo`：`env` 的参数是独立 argv，不会被 shell 误认成命令。
-so:
-	cd rust && env \
+#
+# 两个目标共用同一组 RUSTFLAGS：cargo 的指纹包含 RUSTFLAGS，两边不一致会让
+# `make sync`（先 so 再 typst）把整棵依赖树重编一遍。typst-cmd 用不到的
+# napi/python 链接参数会被 rustc 默认的 `--as-needed` 丢掉（产物只 NEEDED libc）。
+OHOS_ENV = env \
 		CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=$(NDK)/llvm/bin/aarch64-unknown-linux-ohos-clang \
 		CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-Clink-arg=-lace_napi.z -Clink-arg=-Wl,-Bsymbolic-functions -Clink-arg=-L$(abspath $(LIBS)) -Clink-arg=-lpython3.12" \
 		CC_aarch64-unknown-linux-ohos=$(NDK)/llvm/bin/aarch64-unknown-linux-ohos-clang \
-		CFLAGS_aarch64-unknown-linux-ohos=--sysroot=$(NDK)/sysroot \
-		cargo build --target $(TARGET) --release
+		CFLAGS_aarch64-unknown-linux-ohos=--sysroot=$(NDK)/sysroot
 
-.PHONY: help so sync build deploy test clean
+so:
+	cd rust && $(OHOS_ENV) cargo build --target $(TARGET) --release
+
+# `python3` 命令：把随包的 libpython3.12.so 在 fork 出的子进程里起成普通 CLI。
+# 直接用参考项目的 libpycmd.so 不行——那是个连 py-runner.sock 的桩，本应用没有
+# 那个 runner（详见 native/pycmd.c 顶部说明）。
+PYCLI := $(LIBS)/libpycli.so
+pycli:
+	@mkdir -p $(LIBS)
+	$(NDK)/llvm/bin/aarch64-unknown-linux-ohos-clang -shared -fPIC -O2 \
+		--sysroot=$(NDK)/sysroot -o $(PYCLI) native/pycmd.c \
+		-L$(abspath $(LIBS)) -lpython3.12
+	@ls -lh $(PYCLI) | awk '{print "pycli:", $$5}'
+
+# `typst` 命令：IEC 里的一个命令 .so（不是可执行文件），入口是 `iec_typst_main`。
+# `--lib` 只链接 cdylib：默认会连桌面调试用的 bin 一起 LTO 链一遍，白白多花一分多钟。
+typst:
+	cd rust && $(OHOS_ENV) cargo build --target $(TARGET) --release -p typst-cmd --lib
+	@mkdir -p $(LIBS)
+	cp rust/target/$(TARGET)/release/libtypstcmd.so $(LIBS)/libtypst.so
+	@ls -lh $(LIBS)/libtypst.so | awk '{print "typst:", $$5}'
+
+.PHONY: help so typst pycli sync build deploy test clean
 
 help:
 	@echo "make so      构建 libmink_mobile.so（Rust 侧）"
-	@echo "make sync    构建并把 .so 复制到 app/entry/libs/arm64-v8a"
+	@echo "make typst   构建 libtypst.so（IEC 的 typst 命令）"
+	@echo "make pycli   构建 libpycli.so（IEC 的 python3 命令）"
+	@echo "make sync    构建三个 .so 并复制到 app/entry/libs/arm64-v8a"
 	@echo "make build   sync + 打包 hap"
 	@echo "make deploy  build + 装机启动（DEVICE=<ip:port>）"
 	@echo "make test    两边各自的检查（cargo test / tsc / vitest）"
 
-sync: so
-	@mkdir -p $(LIBS)
+sync: so typst pycli
 	cp rust/target/$(TARGET)/release/libmink_mobile.so $(LIBS)/
 	@ls -lh $(LIBS)/libmink_mobile.so | awk '{print "so:", $$5}'
 
@@ -56,9 +81,12 @@ endif
 
 # 与 CI 同款的检查。前端在 mink 仓库（apps/web），不在本仓库，
 # 所以这里只查 Rust 侧；前端在 mink 目录里跑 `npx tsc --noEmit`。
+# `default-members` 只含桥接层，typst 命令用 `-p` 单独查。
 test:
 	cd rust && cargo fmt --check
 	cd rust && cargo clippy --all-targets -- -D warnings
+	cd rust && cargo clippy -p typst-cmd --all-targets -- -D warnings
+	cd rust && cargo test -p typst-cmd
 
 clean:
 	cd rust && cargo clean

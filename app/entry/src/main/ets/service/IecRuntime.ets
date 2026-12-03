@@ -491,16 +491,24 @@ export class IecRuntime {
       add('npx', 'libnode.so', 'iec_npx_main');
     }
 
-    // Guncat 自带原生 CPython（libpython3.12.so，导出 Py_BytesMain）。把它接进
-    // IEC 后，shell 里也能起同一个解释器 —— 这是"shell 与 Python 不再是两个世界"
-    // 的落点。缺失时只是一条失败的命令，不影响其它 launcher。
-    // shell 里的 python3 走 libpycmd.so 而不是直接指向 libpython3.12.so：命令是
-    // fork 出来的，子进程会继承应用进程里已经初始化过的 CPython（run_python 的），
-    // 直接再调 Py_BytesMain 会在 pyinit_core_reconfigure 崩溃。libpycmd 会先在
-    // 子进程里 PyOS_AfterFork_Child + Py_FinalizeEx 把运行时归零，再正常初始化。
-    if (IecRuntime.hasSo('libpycmd.so')) {
-      add('python3', 'libpycmd.so', 'iec_python_main');
-      add('python', 'libpycmd.so', 'iec_python_main');
+    // 随包 CPython（libpython3.12.so，导出 Py_BytesMain）：shell 里的 python3
+    // 由 libpycli.so 起——它在 fork 出的子进程里先 PyOS_AfterFork_Child +
+    // Py_FinalizeEx 把继承来的运行时归零，再按普通 CLI 起一遍。源码见
+    // native/pycmd.c。
+    //
+    // 不要改回参考项目的 libpycmd.so：那是个 16 KB 的 socket 客户端桩，连的是
+    // py-runner.sock，本应用没有那个 runner，命令必然 127
+    // （`python3: cannot reach the interpreter runner`）。
+    if (IecRuntime.hasSo('libpycli.so')) {
+      add('python3', 'libpycli.so', 'iec_python_main');
+      add('python', 'libpycli.so', 'iec_python_main');
+    }
+
+    // typst：`.typ` → PDF / PNG 的排版命令（Rust 写的，入口是 iec_typst_main）。
+    // 它只读随包字体（<sysroot>/python-runtime/fonts），不联网、不起第二个进程，
+    // 所以带不带它都不影响其它命令。
+    if (IecRuntime.hasSo('libtypst.so')) {
+      add('typst', 'libtypst.so', 'iec_typst_main');
     }
 
     hilog.info(DOMAIN, TAG, 'launchers written, failures=%{public}d', fails);
