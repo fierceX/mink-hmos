@@ -23,7 +23,8 @@ mink-mobile/
   app/                   HarmonyOS 工程（ArkTS + ArkWeb）
     entry/src/main/ets/pages/Index.ets         加载 Web UI + 注入原生桥
     entry/src/main/ets/pages/AppSettings.ets   原生应用设置（工作区根 / 下载目录权限）
-    entry/src/main/ets/pages/WorkspaceFiles.ets 目录树（打开 / 分享）
+    entry/src/main/ets/pages/WorkspaceFiles.ets 文件管理器（打开 / 分享 / 删除）
+    entry/src/main/ets/pages/Workspaces.ets     删除工作区的对话（保留文件）
     entry/libs/arm64-v8a/                      随包原生库（含 libpython / IEC / 命令 .so / libtypst）
     entry/src/main/resources/rawfile/          Python 运行时、字体 zip、AGENTS.md 模板
   Makefile               构建入口（`make help`）

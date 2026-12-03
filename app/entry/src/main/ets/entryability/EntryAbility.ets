@@ -12,7 +12,9 @@ import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import router from '@ohos.router';
 import mink from 'libmink_mobile.so';
+import { readIncoming, stageIncoming } from '../utils/incoming';
 
 const DOMAIN = 0x0000;
 const TAG = 'MinkAbility';
@@ -23,6 +25,8 @@ export default class EntryAbility extends UIAbility {
   private keepAlive = false;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    // 分享进来的文件带一次性读权限，必须在这里立刻落盘（用户选目录时早没了）。
+    this.stageShared(want, true);
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {
@@ -38,7 +42,9 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
-    windowStage.loadContent('pages/Index', (err) => {
+    // 由分享拉起时直接进保存页：这条路径不加载 WebView，也不用等运行时初始化。
+    const entry = readIncoming().length > 0 ? 'pages/WorkspaceFiles' : 'pages/Index';
+    windowStage.loadContent(entry, (err) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
         return;
@@ -49,6 +55,32 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageDestroy');
+  }
+
+  /**
+   * 热启动收到新的分享：落盘后把保存页压到栈顶。
+   *
+   * 不整页重载 —— 保存完 `router.back()` 回到原来的 Web 页面。
+   */
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onNewWant');
+    if (!this.stageShared(want, false)) {
+      return;
+    }
+    router.pushUrl({ url: 'pages/WorkspaceFiles', params: { mode: 'save' } })
+      .catch((error: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'push save page failed: %{public}s', JSON.stringify(error));
+      });
+  }
+
+  /** 把 Want 里的文件拷进缓存；返回是否收到了文件。 */
+  private stageShared(want: Want, coldStart: boolean): boolean {
+    try {
+      return stageIncoming(this.context, want, coldStart);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'stage shared failed: %{public}s', JSON.stringify(error));
+      return false;
+    }
   }
 
   onForeground(): void {

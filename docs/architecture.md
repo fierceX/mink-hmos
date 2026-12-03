@@ -165,6 +165,23 @@ Web 设置（`apps/web` 的 `ProviderSettings`）是跨端同一份组件：`GET
 合并方向是"用户层在上"，而且 reload 会重放它。图片输入能力**不再由宿主注入**：`provider.image_input`
 优先，没写时看 `vision_models` 是否含当前模型，所以设置页的开关改完对新会话立即生效。
 
+### 原生页面
+
+| 页面 | 职责 |
+|---|---|
+| `Index.ets` | ArkWeb 宿主 + 原生桥；把端口写进 `AppStorage('minkPort')` |
+| `AppSettings.ets` | 工作区位置、用户配置导入、版本；两个入口跳转到文件管理器与对话管理 |
+| `WorkspaceFiles.ets` | 文件管理器：目录进出、系统预览、分享、**删除**（沙箱内且非受保护路径、仅空目录、符号链接不进入） |
+| `Workspaces.ets` | 删除一个工作区的**全部对话**（`DELETE /api/sessions/{id}`），工作区文件保留 |
+
+文件管理器删除的三道闸在 `utils/protectedPaths.ets` 里统一判定：`home`（凭据）、`.mink`（对话）、
+`python-runtime`、IEC sysroot 受保护。注意这台设备上 `fileIo.rmdirSync` 会**递归删目录**，
+所以"只删空目录"必须自己先 `listFileSync` 检查。
+
+原生页面改完会话数据后**不整页重载 WebView**：页面把 `AppStorage('minkSessionsChanged')` 置 1，
+`Index.onPageShow` 消费后 `runJavaScript` 派发 `mink:sessions-changed`，Web 侧
+`useSessionCatalog` 监听该事件（以及 `visibilitychange`）重新拉 `/api/sessions`。
+
 ## 安全边界
 
 - HTTP 只绑 `127.0.0.1`；`start_server` 装上 `apply_security_layer`（`HostGuardConfig::from_bind_host("127.0.0.1")`）：只允许 loopback 的 `Host`，非只读请求里 `Sec-Fetch-Site: cross-site` 或对不上的 `Origin` 直接 403。

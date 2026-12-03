@@ -41,7 +41,13 @@ export function loadAppSettings(home: string): AppSettings {
   }
 }
 
-function saveAppSettings(home: string, settings: AppSettings): void {
+/** 写设置；保存页切换默认工作区时也用它。 */
+export function saveAppSettings(home: string, settings: AppSettings): void {
+  // 冷启动直接进保存页时 `mink.init()` 还没跑，`<filesDir>/home` 可能不存在。
+  const dir = `${home}/home`;
+  if (!fileIo.accessSync(dir)) {
+    fileIo.mkdirSync(dir, true);
+  }
   const path = appSettingsPath(home);
   const file = fileIo.openSync(
     path,
@@ -55,6 +61,8 @@ function saveAppSettings(home: string, settings: AppSettings): void {
 @Component
 struct AppSettingsPage {
   @State sandboxRoot: string = '';
+  /** 当前生效的工作区根（分享保存可能改过它）。 */
+  @State currentRoot: string = '';
   @State notice: string = '';
   /** 展示用（api_key 掩码）；复制时用 rawConfig 的全文。 */
   @State configText: string = '';
@@ -64,14 +72,21 @@ struct AppSettingsPage {
   aboutToAppear(): void {
     const home = getContext(this).filesDir;
     this.sandboxRoot = `${home}/workspace`;
-    // 旧版本可能把工作区设到公共下载目录；该选项已移除，迁移回沙箱。
+    // 旧版本可能把工作区设到公共下载目录；该选项已移除，只迁移那一种。
+    // 不能无条件置 null：分享保存刚把某个沙箱目录设成默认工作区，进一次
+    // 设置页就会被静默清掉。
     const settings = loadAppSettings(home);
-    if (settings.workspace_root !== null) {
+    const root = settings.workspace_root;
+    if (root !== null && root.startsWith('/storage/Users/currentUser/Download')) {
       try {
         saveAppSettings(home, { workspace_root: null });
+        this.currentRoot = this.sandboxRoot;
       } catch (e) {
         console.info(`[mink-app] workspace migration failed: ${(e as BusinessError).message}`);
+        this.currentRoot = root;
       }
+    } else {
+      this.currentRoot = root ?? this.sandboxRoot;
     }
     this.loadConfig();
   }
@@ -189,16 +204,37 @@ struct AppSettingsPage {
       Column({ space: 4 }) {
         Text('沙箱工作区').fontSize(14)
           .fontColor($r('sys.color.ohos_id_color_text_primary'))
-        Text(this.sandboxRoot)
+        Text(this.currentRoot)
           .fontSize(11).fontColor($r('sys.color.ohos_id_color_text_secondary'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .width('100%')
       .padding(12)
-      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+      .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
       .borderRadius(10)
       .alignItems(HorizontalAlign.Start)
 
+
+      Row({ space: 8 }) {
+        Button('浏览工作区文件')
+          .onClick(() => {
+            router.pushUrl({
+              url: 'pages/WorkspaceFiles',
+              params: { path: this.currentRoot },
+            }).catch((err: BusinessError) => {
+              console.info(`[mink-app] open files failed: ${err.message}`);
+            });
+          })
+        Button('管理对话')
+          .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .fontColor($r('sys.color.ohos_id_color_text_hyperlink'))
+          .onClick(() => {
+            router.pushUrl({ url: 'pages/Workspaces' }).catch((err: BusinessError) => {
+              console.info(`[mink-app] open workspaces failed: ${err.message}`);
+            });
+          })
+        Blank()
+      }.width('100%')
 
       Text('用户配置（home/.minkrc）')
         .fontSize(15).fontWeight(FontWeight.Medium).width('100%')
@@ -229,7 +265,7 @@ struct AppSettingsPage {
       .width('100%')
       .height(150)
       .padding(10)
-      .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+      .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
       .borderRadius(10)
       .align(Alignment.TopStart)
 
@@ -247,5 +283,7 @@ struct AppSettingsPage {
     .height('100%')
     .padding(16)
     .alignItems(HorizontalAlign.Start)
+    // 系统配对：页面用 sub_background，卡片用 card_bg（见下方各 Column）。
+    .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
   }
 }

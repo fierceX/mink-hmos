@@ -1,33 +1,46 @@
-# 设备环境
+<!-- mink:device-env:begin -->
+# Device environment
 
-这个工作区跑在 HarmonyOS 手机上的应用进程里，和桌面有几处不同：
+This workspace runs inside a HarmonyOS phone app sandbox
+(`/data/storage/el2/base/haps/entry/files/workspace`). A few things differ from a
+desktop; read this before probing.
 
-- **没有 `execve`**：`Bash` 只能跑随包的命令（sh/mksh、toybox 全家桶、git、curl、
-  jq、bc、typst…）。不能编译或执行任意可执行文件，也没有 LaTeX、Chrome、
-  pandoc、wkhtmltopdf。
-- **Python 只有进程内嵌的那一个**：用 `Python` 工具或 `RunCode`，**不要**在 `Bash`
-  里调 `python3`（设备上它指向一个不存在的 runner socket，直接 127）。三方包来自
-  随包的 site-packages（numpy / pandas / scipy / matplotlib / pypdf …），
-  `pip install` 不可用。
-- **字体只有一份**：`python-runtime/fonts/`（思源黑体 Source Han Sans SC +
-  DejaVu Sans Mono），typst 与 matplotlib 共用。
+## Shell
 
-## 生成 PDF
+- `PATH=/bin:/usr/bin`: sh/mksh, the toybox set, git, curl, jq, python3, typst.
+- Scripts with a shebang run normally. Downloaded or self-built **ELF binaries do
+  not** (no execve), and there is no gcc/make, LaTeX, Chrome, pandoc or wkhtmltopdf.
+- The app is frozen while it is in the background: long commands pause until it
+  returns to the foreground. Do not treat the background as a place to keep work
+  running.
 
-用 `typst`，不要用 LaTeX 或 headless 浏览器：
+## Python
 
-```bash
-typst compile 报告.typ -o 报告.pdf
-typst compile 报告.typ -f png --ppi 144 -o 'page-{p}.png'
-typst fonts
-```
+- `python3` is the same interpreter the `Python` tool and `RunCode` use (3.12,
+  `sys.prefix` = `python-runtime`). numpy, pandas, scipy, matplotlib and pypdf are
+  installed; `subprocess` works, `pip install` does not.
+- matplotlib warns about its cache directory on first import; run
+  `export MPLCONFIGDIR=$PWD/.mpl` first if that warning is in the way.
+- There is exactly one font set, `python-runtime/fonts/` (Source Han Sans SC and
+  DejaVu Sans Mono); typst and matplotlib both read it.
 
-- 字体与根目录已经默认好（宿主注入了 `MINK_FONTS_DIR`），不需要每次传
-  `--font-path` / `--root`。
-- 中文文档在 `.typ` 顶部写
-  `#set text(font: ("Source Han Sans SC", "DejaVu Sans Mono"))`，
-  否则代码块会用比例字体，行内代码会挤在一起。
-- 想确认排版：先 `-f png` 出图，再用 `Read` 看图片，比反复猜 `.typ` 快。
-- 需要归档/打印合规：加 `--pdf-standard a-2b`。注意 `--pages` 与 tagged PDF 互斥，
-  指定页范围时不再输出带标签的 PDF。
-- 一次编译很大的文档会顶到命令超时：分章写，再按需用 `pypdf` 合并。
+## PDF
+
+Use `typst`, not LaTeX or a headless browser. Fonts and the root directory are
+already injected by the host, so no `--font-path` / `--root` is needed:
+
+    typst compile report.typ -o report.pdf
+    typst compile report.typ -f png --ppi 144 -o 'page-{p}.png'
+
+- For Chinese text set `#set text(font: ("Source Han Sans SC", "DejaVu Sans Mono"))`
+  at the top of the `.typ` file.
+- Render to PNG and `Read` the image to check the layout; faster than guessing.
+- Add `--pdf-standard a-2b` for archival output. `--pages` and tagged PDF are
+  mutually exclusive.
+
+## Do not modify
+
+`<filesDir>/home` (credentials and settings), `<filesDir>/.mink` (session records),
+`python-runtime`, and `/data/storage/el2/base/files` (the IEC runtime). Removing any
+of them breaks the app. Only files under the workspace belong to the task.
+<!-- mink:device-env:end -->

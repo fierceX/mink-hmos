@@ -1,4 +1,5 @@
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import mink from 'libmink_mobile.so';
 import { IecRuntime } from '../service/IecRuntime';
 import { fileIo } from '@kit.CoreFileKit';
@@ -6,6 +7,7 @@ import { BusinessError, zlib } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import router from '@ohos.router';
 import { appSettingsPath, loadAppSettings } from './AppSettings';
+import { openWithSystem, sandboxPath, sharePath } from '../utils/fileActions';
 
 /**
  * 暴露给 Web 的原生能力。
@@ -41,6 +43,49 @@ class MinkBridge {
     (getContext(this) as common.UIAbilityContext).terminateSelf();
   }
 
+  /**
+   * Web 的主题选择（已解析成明暗）同步给原生：整应用切换色彩模式，
+   * 原生页面的 `$r('sys.color…')` 资源随之变成深/浅色系。
+   */
+  setThemeMode(dark: boolean): void {
+    AppStorage.setOrCreate('minkDark', dark);
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      context.getApplicationContext().setColorMode(
+        dark
+          ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+          : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
+      );
+    } catch (e) {
+      console.info(`[mink-app] setColorMode failed: ${(e as BusinessError).message}`);
+    }
+  }
+
+  /**
+   * Web 请求系统预览一个工作区文件；`path` 可以是绝对路径或工作区相对路径。
+   * 只接受沙箱内的文件，越界返回 false（页面据此回退到文件管理器）。
+   */
+  openFile(path: string): boolean {
+    const context = getContext(this) as common.UIAbilityContext;
+    const resolved = sandboxPath(`${context.filesDir}`, path);
+    if (resolved === undefined) {
+      console.info(`[mink-app] openFile rejected: ${path}`);
+      return false;
+    }
+    return openWithSystem(context, resolved);
+  }
+
+  /** Web 请求把工作区文件分享到其他应用；校验规则同 `openFile`。 */
+  shareFile(path: string): boolean {
+    const context = getContext(this) as common.UIAbilityContext;
+    const resolved = sandboxPath(`${context.filesDir}`, path);
+    if (resolved === undefined) {
+      console.info(`[mink-app] shareFile rejected: ${path}`);
+      return false;
+    }
+    return sharePath(context, resolved);
+  }
+
   /** 打开原生文件浏览页；`path` 是 web 当前所在目录，作为初始位置。 */
   openWorkspaceFiles(path?: string): void {
     router.pushUrl({
@@ -59,8 +104,10 @@ const NATIVE_BRIDGE = new MinkBridge();
 struct Index {
   @State url: string = '';
   @State error: string = '';
-  /** App 设置导入配置并重启 server 后写入；返回首页时刷新 WebView 重连。 */
-  @StorageLink('minkReload') reloadPort: number = 0;
+  /** 一次性事件标志：原生页面改完会话数据（如删除对话）置 1，返回时通知 Web。 */
+  @StorageLink('minkSessionsChanged') sessionsChanged: number = 0;
+  /** 保存页切换了默认工作区：需要重建服务并重载页面。 */
+  @StorageLink('minkWorkspaceChanged') workspaceChanged: number = 0;
   private controller: webview.WebviewController = new webview.WebviewController();
 
   aboutToAppear(): void {
@@ -174,27 +221,60 @@ struct Index {
   }
 
   /**
-   * 首次启动播种用户级 `AGENTS.md`（`<home>/.mink/AGENTS.md`）。
+   * 播种/更新设备说明：`<home>/.mink/AGENTS.md` 里的 `mink:device-env` 标记块。
    *
-   * 模型不知道"手机上不能 execve、有 typst 没有 LaTeX"这些事，靠这份文件补齐；
-   * mink 会把 `<home>/.mink/AGENTS.md` 作为全局指令注入每个会话。只在不存在时写：
-   * 用户改过就不再覆盖。
+   * mink 把这份文件作为**全局指令**注入系统提示，与工作区自己的 `AGENTS.md`
+   * 并列（两份都进 `<instruction-files>`，互不覆盖）。设备能力会随版本变化，
+   * 所以不能"只在缺失时写"，只替换标记块、块外的用户指令原样保留：
+   *
+   * - 文件不存在 → 整份写入
+   * - 有标记块 → 只换块内内容
+   * - 是上一版的中文说明（无标记）→ 备份 `.bak` 后整份替换
+   * - 用户自己写的 → 末尾追加标记块，原文不动
    */
   private seedInstructions(home: string): void {
     const dir = `${home}/.mink`;
     const target = `${dir}/AGENTS.md`;
+    const begin = '<!-- mink:device-env:begin -->';
+    const end = '<!-- mink:device-env:end -->';
     try {
-      if (fileIo.accessSync(target)) {
+      const data = getContext(this).resourceManager.getRawFileContentSync('AGENTS.md');
+      const seed = util.TextDecoder.create('utf-8')
+        .decodeToString(new Uint8Array(data.buffer as ArrayBuffer));
+      // `mkdirSync(…, true)` 在目录已存在时仍会抛 File exists，必须先判存在。
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      }
+      const write = (text: string): void => {
+        const file = fileIo.openSync(
+          target,
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
+        );
+        fileIo.writeSync(file.fd, text);
+        fileIo.closeSync(file);
+      };
+      if (!fileIo.accessSync(target)) {
+        write(seed);
         return;
       }
-      fileIo.mkdirSync(dir, true);
-      const data = getContext(this).resourceManager.getRawFileContentSync('AGENTS.md');
-      const file = fileIo.openSync(
-        target,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
-      );
-      fileIo.writeSync(file.fd, data.buffer as ArrayBuffer);
-      fileIo.closeSync(file);
+      const current = fileIo.readTextSync(target);
+      const head = current.indexOf(begin);
+      const tail = current.indexOf(end);
+      if (head >= 0 && tail > head) {
+        const next = `${current.slice(0, head)}${seed}${current.slice(tail + end.length)}`;
+        if (next !== current) {
+          write(next);
+        }
+        return;
+      }
+      // 上一版播种的中文说明：整份是我们的，备份后替换。
+      if (current.trimStart().startsWith('# 设备环境')) {
+        fileIo.copyFileSync(target, `${target}.bak`);
+        write(seed);
+        return;
+      }
+      // 用户自己的 AGENTS.md：只在末尾追加我们的块。
+      write(`${current.trimEnd()}\n\n${seed}`);
     } catch (e) {
       console.info(`[mink-app] seed AGENTS.md failed: ${(e as BusinessError).message}`);
     }
@@ -243,6 +323,9 @@ struct Index {
 
       const port = mink.startServer();
       this.url = `http://127.0.0.1:${port}/`;
+      // 原生页面通过 loopback HTTP 调会话 API（与 Web 工作台同一套），
+      // 端口放 AppStorage 里共享，省得每个页面都从 URL 里解析。
+      AppStorage.setOrCreate('minkPort', port);
       console.info(`[mink-app] web ui at ${this.url}, python=${stdlib !== undefined}`);
     } catch (e) {
       this.error = (e as BusinessError).message;
@@ -250,17 +333,56 @@ struct Index {
     }
   }
 
-  /** 从设置页返回时刷新 WebView：server 已同端口重启，只需重连 SSE。 */
+  /**
+   * 从原生页面返回：原生页面改过会话数据时通知 Web 重新拉列表。
+   *
+   * 只派发事件、不整页重载 —— Web 侧的 `useSessionCatalog` 监听
+   * `mink:sessions-changed` 后重取 `/api/sessions`，滚动位置与 SSE 都保留。
+   */
   onPageShow(): void {
-    if (this.reloadPort === 0 || this.url === '') {
+    if (this.workspaceChanged !== 0) {
+      this.workspaceChanged = 0;
+      // 冷启动进 Index 时 `boot()` 还没跑完（url 为空）：新工作区已被 boot()
+      // 读取，这里再调 restartServer 只会抛 "runtime not initialised"。
+      if (this.url !== '') {
+        this.applyWorkspaceChange();
+      }
+    }
+    if (this.sessionsChanged === 0) {
       return;
     }
-    const next = `http://127.0.0.1:${this.reloadPort}/`;
-    if (next !== this.url) {
-      // 同端口重绑失败时会换端口，此时更新 URL 触发加载。
+    this.sessionsChanged = 0;
+    if (this.url === '') {
+      return;
+    }
+    this.controller
+      .runJavaScript("window.dispatchEvent(new Event('mink:sessions-changed'))")
+      .catch((err: BusinessError) => {
+        console.info(`[mink-app] notify sessions changed failed: ${err.message}`);
+      });
+  }
+
+  /**
+   * 分享保存后把某个目录设成了默认工作区：重建 Registry（`restartServer`
+   * 会重新读 `app-settings.json`），再让 Web 页面按新端口重载。
+   *
+   * 会话会在重建时关闭 —— 这发生在刚分享完、尚未开工的时候。
+   */
+  private applyWorkspaceChange(): void {
+    try {
+      const port = mink.restartServer();
+      if (port <= 0) {
+        return;
+      }
+      AppStorage.setOrCreate('minkPort', port);
+      const next = `http://127.0.0.1:${port}/`;
+      if (next === this.url) {
+        this.controller.refresh();
+        return;
+      }
       this.url = next;
-    } else {
-      this.controller.refresh();
+    } catch (e) {
+      console.info(`[mink-app] apply workspace change failed: ${(e as BusinessError).message}`);
     }
   }
 
@@ -279,7 +401,7 @@ struct Index {
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Top }) {
       if (this.url !== '') {
         // React 前端需要 localStorage / IndexedDB 才能持久化 UI 状态。
         Web({ src: this.url, controller: this.controller })
@@ -291,7 +413,10 @@ struct Index {
           .javaScriptProxy({
             object: NATIVE_BRIDGE,
             name: 'minkNative',
-            methodList: ['getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles', 'closeApp'],
+            methodList: [
+              'getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles',
+              'closeApp', 'setThemeMode', 'openFile', 'shareFile',
+            ],
             controller: this.controller,
           })
           .width('100%')

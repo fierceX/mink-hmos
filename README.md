@@ -103,7 +103,8 @@ rust/                 Rust 桥接层（cdylib，NAPI 边界）
 app/                  HarmonyOS 工程
   entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥
   entry/src/main/ets/pages/AppSettings.ets     工作区位置与版本信息
-  entry/src/main/ets/pages/WorkspaceFiles.ets  目录树（打开 / 分享）
+  entry/src/main/ets/pages/WorkspaceFiles.ets  文件管理器（打开 / 分享 / 删除）
+  entry/src/main/ets/pages/Workspaces.ets      删除工作区的对话（保留文件）
   entry/src/main/ets/entryability/EntryAbility.ets  生命周期与长时任务
   entry/libs/arm64-v8a/                        随包原生库（LFS）
   entry/src/main/resources/rawfile/            Python 运行时 zip（LFS）

@@ -2,6 +2,17 @@
 
 ## 未发布
 
+手机侧文件与对话管理。
+
+- 新增原生文件管理器（`WorkspaceFiles.ets`）：每行 `…` 菜单，支持打开（系统预览）/ 分享 / 删除。
+  删除只在应用沙箱内、且不是受保护路径时出现；目录仅允许空目录（实测该平台 `rmdirSync`
+  会递归删除，故先 `listFileSync` 判定）；符号链接不进入、只删链接
+- 新增原生「工作区对话」页（`Workspaces.ets`）：按 `cwd` 分组列出会话，一键删除该工作区
+  的全部对话（走 `DELETE /api/sessions/{id}`，服务端优雅关闭运行中的会话），**工作区文件保留**
+- 应用设置页加「浏览工作区文件」「管理对话」两个入口
+- 会话列表改为事件驱动刷新：`useSessionCatalog` 监听 `mink:sessions-changed`（原生派发）与
+  `visibilitychange`，删除对话后不再整页重载 WebView
+
 设置页跨端。
 
 - Web 设置（`ProviderSettings`）新增「配置作用域」：用户级 / 当前工作区。用户级写完

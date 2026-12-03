@@ -42,6 +42,31 @@
             "actions": [
               "ohos.want.action.home"
             ]
+          },
+          {
+            // 其他应用「分享 / 用其他应用打开」时的入口：收到的文件先落进
+            // 缓存，再由保存页让用户选目录。`general.file` 是 UTD 里的
+            // 文件父类型，具体格式交给发送方决定。
+            "actions": [
+              "ohos.want.action.sendData",
+              "ohos.want.action.viewData"
+            ],
+            // 匹配条件照系统里确实会出现在分享面板的应用来写：
+            // `scheme` 必须显式是 `file`（留空匹配不到 file:// URI）、
+            // `type`/`utd` 二选一（`general.file` 是 UTD 不是 MIME）、
+            // `maxFileSupported` 为 0 时不接受任何文件。
+            "uris": [
+              {
+                "scheme": "file",
+                "type": "*/*",
+                "maxFileSupported": 10
+              },
+              {
+                "scheme": "file",
+                "utd": "general.file",
+                "maxFileSupported": 10
+              }
+            ]
           }
         ]
       }

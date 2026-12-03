@@ -127,18 +127,10 @@ pub fn init(
         // 才会在工具面里暴露；关闭时 surface 会自动隐藏）。
         tools.push("WebSearch");
         tools.push("WebFetch");
-        // MCP 元工具（手机端只走 Meta 模式；stdio 在设备上不可用）。
-        //
-        // 只在真的有 MCP 配置时挂进白名单：没有 `mcp.json` 时 hub 不会注册这些
-        // 工具，白名单里留一个不存在的名字会让**每个新会话**都建不起来
-        // （`unknown tool 'McpSearchTools' in enabled_tools`）。
-        if mcp_configured(&config_home) {
-            tools.push("McpSearchTools");
-            tools.push("McpCallTool");
-            tools.push("McpListResources");
-            tools.push("McpReadResource");
-            tools.push("McpGetPrompt");
-        }
+        // MCP 元工具不在这里判断：hub 是后台异步连的，静态猜"有没有配置"
+        // 既会抢跑（连完之前建会话 → `unknown tool`），也漏掉"配置存在但
+        // 一个 server 都没启用"的情况。`mink-server` 在装配 AgentOptions 时
+        // 按 hub 的就绪状态动态增删（`registry/options.rs`）。
         // 手机端没有本机 bash，但 IEC 执行核提供了真正的 shell；
         // 执行后端由 `with_shell_backend` 注入，工具名仍是 `Bash`。
         if iec_socket
@@ -229,14 +221,6 @@ pub fn init(
     Ok(())
 }
 
-/// 用户层是否配了 MCP。
-///
-/// `mink-mcp` 读的是 `<home>/.mink/mcp.json`（home 已经指向 `.mink` 时则是
-/// `<home>/mcp.json`）。两个位置任一存在就算配了。
-fn mcp_configured(config_home: &Path) -> bool {
-    config_home.join(".mink").join("mcp.json").is_file() || config_home.join("mcp.json").is_file()
-}
-
 /// 移动端默认的视觉模型清单（旧安装的配置里没有 `vision_models` 字段）。
 ///
 /// 只留 `deepseek-flash` 一项：这是明确支持读图的模型。以前那份四项列表里
@@ -322,23 +306,19 @@ pub fn restart_server() -> Result<u32> {
         "[mink-mobile] restarting server on port {}",
         PORT.load(std::sync::atomic::Ordering::SeqCst)
     );
-    if let Some((_, shutdown, handle)) = SERVER
+    // 旧服务只**通知**关闭、不 await 也不 abort：`abort()` 之后等在
+    // JoinHandle 上会让进程在设备上直接 SIGABRT（实测），而优雅关闭的信号
+    // 足以让它在 SSE 结束后自行退出。句柄随之 drop（detach）即可。
+    if let Some((_, shutdown, _handle)) = SERVER
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
         .expect("server lock")
         .take()
     {
-        let abort = handle.abort_handle();
         let _ = shutdown.send(true);
-        let runtime = rt()?;
-        // SSE 是长连接，优雅关闭会等它们自然结束；给 800ms 窗口后强制 abort，
-        // 否则 NAPI 会一直阻塞在等待上。
-        runtime.block_on(async {
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(800), handle).await;
-        });
-        abort.abort();
-        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(120)));
     }
+    // 端口归零：新服务由内核分配，避开与正在关闭的旧监听抢同一个端口。
+    PORT.store(0, std::sync::atomic::Ordering::SeqCst);
     let registry = Arc::new(build()?);
     *REGISTRY
         .get()
@@ -405,8 +385,11 @@ pub fn start_server() -> Result<u32> {
     });
     // Host/Origin 守卫：只允许 loopback 的 Host；非只读请求里，
     // `Sec-Fetch-Site: cross-site` 或对不上的 `Origin` 直接 403。
-    // 之前这里没装（`apply_security_layer` 只在 mink-server 的 bin 里调用），
-    // 等于同机任何应用都能 POST 到 loopback 端口改配置、发指令。
+    //
+    // 它挡的是**浏览器侧**的跨站 CSRF 与 DNS rebinding：同机的原生应用用普通
+    // HTTP 客户端直连 `127.0.0.1:<port>`（不带 Origin / Sec-Fetch-Site）依然会
+    // 被放行——本仓库的 `Workspaces.ets` 就是这么调的。要防同机应用扫端口，
+    // 需要再加一层启动时随机生成的 token。
     let guard =
         Arc::new(mink_server::api::middleware::HostGuardConfig::from_bind_host("127.0.0.1", None));
     let app = mink_server::api::middleware::apply_security_layer(
