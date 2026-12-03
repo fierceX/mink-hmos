@@ -24,19 +24,31 @@ desktop; read this before probing.
 - There is exactly one font set, `python-runtime/fonts/` (Source Han Sans SC and
   DejaVu Sans Mono); typst and matplotlib both read it.
 
-## PDF
+## Documents (typst)
 
 Use `typst`, not LaTeX or a headless browser. Fonts and the root directory are
 already injected by the host, so no `--font-path` / `--root` is needed:
 
-    typst compile report.typ -o report.pdf
+    typst compile report.typ -o report.pdf            # PDF (default)
     typst compile report.typ -f png --ppi 144 -o 'page-{p}.png'
+    typst compile report.typ -f svg -o 'page-{p}.svg' # text you can Read
+    typst compile report.typ -f html -o report.html   # experimental
+    typst compile report.typ -i name=World            # -> sys.inputs.name
+    typst query report.typ '<tbl>'                    # elements by label
+    typst fonts --variants                            # what fonts exist
 
+- **Check the layout without rasterising**: `-f svg` emits XML you can `Read`
+  directly (sizes, positions, text). `-f png` + `Read` the image also works and
+  is the only way to see the actual pixels.
 - For Chinese text set `#set text(font: ("Source Han Sans SC", "DejaVu Sans Mono"))`
   at the top of the `.typ` file.
-- Render to PNG and `Read` the image to check the layout; faster than guessing.
-- Add `--pdf-standard a-2b` for archival output. `--pages` and tagged PDF are
-  mutually exclusive.
+- `--input k=v` fills `sys.inputs.k`: keep one template and pass data instead of
+  rewriting the file.
+- `--pages` and tagged PDF are mutually exclusive; `-f html` ignores page rules
+  (typst's HTML export is still experimental).
+- Add `--pdf-standard a-2b` for archival output.
+- `--timings` prints phase timings, `--jobs N` parallelises page export,
+  `--deps out.d` (or `--deps-format json`) lists the files a build read.
 
 ## Do not modify
 

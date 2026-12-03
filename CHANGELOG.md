@@ -2,6 +2,19 @@
 
 ## 未发布
 
+typst 命令补齐标准 CLI 能力。
+
+- 新增输出格式：`-f svg`（逐页 XML，agent 可直接 `Read` 检查排版，不必先光栅化）
+  与 `-f html`（typst 0.15 的 `Feature::Html`，仍标注实验性）
+- 新增 `--input k=v`（暴露为 `sys.inputs`）：一份模板传不同数据，不必改写 `.typ`
+- 新增 `query <file> '<label>'`：按标签取元素并打印
+- 新增 `--jobs N`（逐页 PNG/SVG 并行导出）、`--timings`（阶段耗时）、
+  `--deps/--make-deps/--deps-format`（本次编译读过的文件清单）、
+  `--diagnostic-format short|full`、`fonts --variants`
+- `--flatten` 明确不支持：typst 0.15 的 `PdfOptions` 没有该选项
+
+## 未发布（更早）
+
 手机侧文件与对话管理。
 
 - 新增原生文件管理器（`WorkspaceFiles.ets`）：每行 `…` 菜单，支持打开（系统预览）/ 分享 / 删除。

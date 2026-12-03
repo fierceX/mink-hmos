@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use typst::diag::{FileError, FileResult};
-use typst::foundations::{Bytes, Datetime, Duration};
+use typst::foundations::{Bytes, Datetime, Dict, Duration};
 use typst::syntax::{FileId, Source, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
-use typst::{Library, LibraryExt, World};
+use typst::{Feature, Library, LibraryExt, World};
 
 /// 一次扫描得到的字体集合。
 pub struct FontSet {
@@ -103,17 +103,29 @@ pub struct TypstWorld {
     fonts: Vec<Font>,
     /// 同一次编译里同一个附件可能被读多次（图片、`#include`），缓存命中率不低。
     files: Mutex<HashMap<FileId, Bytes>>,
+    /// 本次编译读取过的真实路径（`--deps` 用）。
+    accessed: Mutex<std::collections::BTreeSet<PathBuf>>,
 }
 
 impl TypstWorld {
-    pub fn new(root: PathBuf, main: Source, fonts: FontSet) -> Self {
+    pub fn new(root: PathBuf, main: Source, fonts: FontSet, inputs: Dict) -> Self {
         Self {
             root,
             main,
-            library: LazyHash::new(Library::default()),
+            // HTML 导出是 typst 0.15 的 **feature gate**：不开这个特性
+            // `-f html` 会直接报错。它只放行导出目标，不影响 PDF/PNG。
+            library: LazyHash::new(
+                Library::builder()
+                    .with_features([Feature::Html].into_iter().collect())
+                    // `sys.inputs` 在 0.15 由 **Library** 提供（不再是 World 的
+                    // 方法），所以 `--input k=v` 走这里。
+                    .with_inputs(inputs)
+                    .build(),
+            ),
             book: LazyHash::new(fonts.book),
             fonts: fonts.fonts,
             files: Mutex::new(HashMap::new()),
+            accessed: Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -133,6 +145,9 @@ impl TypstWorld {
             return Ok(bytes.clone());
         }
         let path = self.realize(id)?;
+        if let Ok(mut accessed) = self.accessed.lock() {
+            accessed.insert(path.clone());
+        }
         let bytes = std::fs::read(&path).map_err(|error| FileError::from_io(error, &path))?;
         let bytes = Bytes::new(bytes);
         if let Ok(mut files) = self.files.lock() {
@@ -161,6 +176,11 @@ impl World for TypstWorld {
 
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main.id() {
+            if let Ok(path) = self.realize(id)
+                && let Ok(mut accessed) = self.accessed.lock()
+            {
+                accessed.insert(path);
+            }
             return Ok(self.main.clone());
         }
         let text = self.read(id)?;
@@ -174,6 +194,9 @@ impl World for TypstWorld {
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         self.read(id)
     }
+
+    // 注：typst 0.15 的 `World` 已没有 `inputs()`——`sys.inputs` 走 Engine，
+    // 所以 `--input` 需要另建 Engine 才能支持（见 README 的说明）。
 
     fn font(&self, index: usize) -> Option<Font> {
         self.fonts.get(index).cloned()
@@ -224,4 +247,14 @@ pub fn local_now(offset_minutes: i64) -> Option<(Datetime, i32)> {
 
 fn invalid_utf8() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, "file is not valid UTF-8")
+}
+
+impl TypstWorld {
+    /// 本次编译读取过的真实路径（`--deps` 输出用）。
+    pub fn accessed_files(&self) -> Vec<PathBuf> {
+        self.accessed
+            .lock()
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default()
+    }
 }

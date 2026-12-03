@@ -3945,9 +3945,12 @@ dependencies = [
  "libc",
  "tiny-skia",
  "typst",
+ "typst-html",
  "typst-layout",
  "typst-pdf",
  "typst-render",
+ "typst-svg",
+ "typst-utils",
 ]
 
 [[package]]

@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use typst::diag::SourceDiagnostic;
+use typst::foundations::{Dict, Label, Repr, Selector, Str, Value};
+use typst::introspection::Introspector;
 use typst::layout::{PageRange, PageRanges};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::{World, WorldExt};
@@ -43,8 +45,9 @@ const USAGE: &str = "\
 Usage: typst <command> [options]
 
 Commands:
-  compile <file.typ>   Typeset a document into PDF or PNG
-  fonts                List the fonts the command can see
+  compile <file.typ>   Typeset a document into PDF, PNG, SVG or HTML
+  query <file> <sel>   Find elements by label (e.g. '<intro>') and print them
+  fonts                List the fonts the command can see (--variants for faces)
   version              Print the version
   help                 Print this help
 
@@ -55,14 +58,21 @@ const COMPILE_HELP: &str = "\
 Usage: typst compile [options] <file.typ>
 
 Options:
-  -f, --format <pdf|png>   Output format (default: pdf)
-  -o, --output <path>      Output path. For multi-page PNG, `{p}` is replaced
+  -f, --format <fmt>       pdf (default), png, svg or html
+  -o, --output <path>      Output path. For multi-page png/svg, `{p}` is replaced
                            with the page number, otherwise `-<n>` is appended
       --ppi <number>       PNG resolution in pixels per inch (default: 144)
       --pages <ranges>     1-indexed page ranges, e.g. `1-3,5`, `2-`, `-2`
       --root <dir>         Root for includes and images (default: the input's dir)
       --font-path <dir>    Extra font directory (repeatable, comma separated)
       --pdf-standard <s>   PDF/A or PDF/UA conformance, e.g. `a-2b`, `ua-1`
+      --jobs <n>           Parallel page export threads (default: one per core)
+      --deps <path>        Write the files this build read (see --deps-format)
+      --make-deps <path>   Same as `--deps` with make-style output
+      --deps-format <fmt>  `make` (default) or `json`
+      -i, --input <k=v>    Expose a value as `sys.inputs.k` (repeatable)
+      --timings            Print per-phase timings to stderr
+      --diagnostic-format  `short` (default) or `full` (adds the source line)
   -h, --help               Print this help
 ";
 
@@ -141,6 +151,7 @@ pub fn run(args: &[String]) -> i32 {
             compile(rest)
         }
         "fonts" => fonts(rest),
+        "query" => query(rest),
         "version" | "--version" | "-V" => {
             println!(
                 "typst {} (mink-iec {})",
@@ -173,6 +184,8 @@ fn wants_help(args: &[String]) -> bool {
 enum Format {
     Pdf,
     Png,
+    Svg,
+    Html,
 }
 
 struct CompileArgs {
@@ -184,6 +197,30 @@ struct CompileArgs {
     font_paths: Vec<PathBuf>,
     pages: Option<Vec<PageRange>>,
     standards: Vec<PdfStandard>,
+    /// 并行渲染的线程数；0 表示按页数自动。
+    jobs: usize,
+    /// 输出依赖清单的目标路径。
+    deps: Option<PathBuf>,
+    deps_format: DepsFormat,
+    /// `--input k=v`：暴露为 `sys.inputs`。
+    inputs: Vec<(String, String)>,
+    /// 打印各阶段耗时（stderr）。
+    timings: bool,
+    diagnostics: Diagnostics,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepsFormat {
+    Make,
+    Json,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Diagnostics {
+    /// `path:line:col: error: message`（默认，模型读起来最省事）。
+    Short,
+    /// 额外打印出错行的源码片段。
+    Full,
 }
 
 impl CompileArgs {
@@ -197,6 +234,12 @@ impl CompileArgs {
             font_paths: Vec::new(),
             pages: None,
             standards: Vec::new(),
+            jobs: 0,
+            deps: None,
+            deps_format: DepsFormat::Make,
+            inputs: Vec::new(),
+            timings: false,
+            diagnostics: Diagnostics::Short,
         };
         let mut input: Option<PathBuf> = None;
         let mut positional_only = false;
@@ -222,7 +265,13 @@ impl CompileArgs {
                     parsed.format = match value.as_str() {
                         "pdf" => Format::Pdf,
                         "png" => Format::Png,
-                        other => return Err(format!("unsupported format `{other}` (pdf or png)")),
+                        "svg" => Format::Svg,
+                        "html" => Format::Html,
+                        other => {
+                            return Err(format!(
+                                "unsupported format `{other}` (pdf, png, svg or html)"
+                            ));
+                        }
                     };
                 }
                 "-o" | "--output" => {
@@ -264,6 +313,67 @@ impl CompileArgs {
                             .ok_or_else(|| format!("unknown PDF standard `{name}`"))?;
                         parsed.standards.push(standard);
                     }
+                }
+                "--jobs" => {
+                    let value = take_value(args, &mut index, inline, flag)?;
+                    let jobs: usize = value
+                        .parse()
+                        .map_err(|_| format!("`--jobs` expects a number, got `{value}`"))?;
+                    if jobs == 0 {
+                        return Err("`--jobs` must be at least 1".to_string());
+                    }
+                    parsed.jobs = jobs;
+                }
+                "--deps" | "--make-deps" => {
+                    let value = take_value(args, &mut index, inline, flag)?;
+                    parsed.deps = Some(PathBuf::from(value));
+                    if flag == "--make-deps" {
+                        parsed.deps_format = DepsFormat::Make;
+                    }
+                }
+                "--deps-format" => {
+                    let value = take_value(args, &mut index, inline, flag)?;
+                    parsed.deps_format = match value.as_str() {
+                        "make" => DepsFormat::Make,
+                        "json" => DepsFormat::Json,
+                        other => {
+                            return Err(format!("`--deps-format` expects make or json, got `{other}`"));
+                        }
+                    };
+                }
+                "-i" | "--input" => {
+                    let value = take_value(args, &mut index, inline, flag)?;
+                    match value.split_once('=') {
+                        Some((key, value)) if !key.is_empty() => {
+                            parsed.inputs.push((key.to_string(), value.to_string()));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "`--input` expects key=value, got `{value}`"
+                            ));
+                        }
+                    }
+                }
+                "--timings" => parsed.timings = true,
+                "--diagnostic-format" => {
+                    let value = take_value(args, &mut index, inline, flag)?;
+                    parsed.diagnostics = match value.as_str() {
+                        "short" => Diagnostics::Short,
+                        "full" | "human" => Diagnostics::Full,
+                        other => {
+                            return Err(format!(
+                                "`--diagnostic-format` expects short or full, got `{other}`"
+                            ));
+                        }
+                    };
+                }
+                // typst 0.15 的 `PdfOptions` 没有 flatten 字段，上游还没提供；
+                // 这里明确报"不支持"，比静默忽略更好排查。
+                "--flatten" => {
+                    return Err(
+                        "`--flatten` is not supported by typst 0.15 (no PDF flatten option)"
+                            .to_string(),
+                    );
                 }
                 _ if flag.starts_with('-') && flag != "-" => {
                     return Err(format!("unknown option `{flag}`"));
@@ -377,32 +487,78 @@ fn compile(args: &[String]) -> i32 {
         );
     }
 
-    let world = TypstWorld::new(root, Source::new(main_id, text), fonts);
+    let world =
+        TypstWorld::new(root, Source::new(main_id, text), fonts, build_inputs(&parsed.inputs));
 
     let started = Instant::now();
     let compiled = typst::compile::<PagedDocument>(&world);
     for warning in &compiled.warnings {
-        report(&world, warning);
+        report(&world, warning, parsed.diagnostics);
     }
     let document = match compiled.output {
         Ok(document) => document,
         Err(errors) => {
             for error in &errors {
-                report(&world, error);
+                report(&world, error, parsed.diagnostics);
             }
             return EXIT_ERROR;
         }
     };
-    let elapsed = started.elapsed().as_millis();
-    println!(
-        "compiled {} page(s) in {elapsed} ms",
-        document.pages().len()
-    );
+    let compile_ms = started.elapsed().as_millis();
+    println!("compiled {} page(s) in {compile_ms} ms", document.pages().len());
+    let export_started = Instant::now();
 
-    match parsed.format {
+    let code = match parsed.format {
         Format::Pdf => export_pdf(&world, &document, &parsed),
-        Format::Png => export_png(&document, &parsed),
+        Format::Png => export_pages(&document, &parsed, PageKind::Png),
+        Format::Svg => export_pages(&document, &parsed, PageKind::Svg),
+        Format::Html => export_html(&world, &parsed),
+    };
+    if code == EXIT_OK
+        && let Some(path) = &parsed.deps
+        && let Err(error) = write_deps(&world, &parsed, path)
+    {
+        eprintln!("typst: cannot write deps `{}`: {error}", path.display());
+        return EXIT_ERROR;
     }
+    let export_ms = export_started.elapsed().as_millis();
+    if parsed.timings {
+        eprintln!("timings: compile {compile_ms} ms, export {export_ms} ms");
+    }
+    code
+}
+
+/// 依赖清单：`make` 写成一条规则，`json` 写成字符串数组。
+fn write_deps(world: &TypstWorld, args: &CompileArgs, path: &Path) -> std::io::Result<()> {
+    let mut files = world.accessed_files();
+    files.sort();
+    let text = match args.deps_format {
+        DepsFormat::Json => {
+            let items: Vec<String> = files
+                .iter()
+                .map(|file| format!("\"{}\"", file.display().to_string().replace('\\', "\\\\")))
+                .collect();
+            format!("[{}]\n", items.join(", "))
+        }
+        DepsFormat::Make => {
+            let target = args.output.clone().unwrap_or_else(|| args.input.with_extension("pdf"));
+            let deps: Vec<String> = files.iter().map(|file| file.display().to_string()).collect();
+            format!("{}: {}\n", target.display(), deps.join(" "))
+        }
+    };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// `--input k=v` → `sys.inputs` 的字典。
+fn build_inputs(pairs: &[(String, String)]) -> Dict {
+    let mut dict = Dict::new();
+    for (key, value) in pairs {
+        dict.insert(Str::from(key.as_str()), Value::Str(Str::from(value.as_str())));
+    }
+    dict
 }
 
 /// 字体目录的优先级：显式 `--font-path` > `TYPST_FONT_PATHS` > 宿主注入的
@@ -474,7 +630,7 @@ fn export_pdf(world: &TypstWorld, document: &PagedDocument, args: &CompileArgs) 
         Ok(bytes) => bytes,
         Err(errors) => {
             for error in &errors {
-                report(world, error);
+                report(world, error, args.diagnostics);
             }
             return EXIT_ERROR;
         }
@@ -492,58 +648,178 @@ fn export_pdf(world: &TypstWorld, document: &PagedDocument, args: &CompileArgs) 
     EXIT_OK
 }
 
-fn export_png(document: &PagedDocument, args: &CompileArgs) -> i32 {
+/// 逐页导出的格式。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    Png,
+    Svg,
+}
+
+/// 逐页导出（PNG / SVG），`--jobs` 时按页分块并行。
+fn export_pages(document: &PagedDocument, args: &CompileArgs, kind: PageKind) -> i32 {
     let selector = args.pages.clone().map(PageRanges::new);
     let total = document.pages().len();
-    let pixel_per_pt = f64::from(args.ppi) / 72.0;
-    let mut written = 0usize;
-
-    for (index, page) in document.pages().iter().enumerate() {
-        if let Some(selector) = &selector
-            && !selector.includes_page_index(index)
-        {
-            continue;
-        }
-        let output = png_path(args, index + 1, total);
-        let pixmap = typst_render::render(
-            page,
-            &RenderOptions {
-                pixel_per_pt: pixel_per_pt.into(),
-                render_bleed: false,
-            },
-        );
-        // 先补父目录：模型经常写 `-o out/page-{p}.png` 而目录还没建。
-        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty())
-            && let Err(error) = std::fs::create_dir_all(parent)
-        {
-            eprintln!("typst: cannot create `{}`: {error}", parent.display());
-            return EXIT_ERROR;
-        }
-        if let Err(error) = pixmap.save_png(&output) {
-            eprintln!("typst: cannot write `{}`: {error}", output.display());
-            return EXIT_ERROR;
-        }
-        println!(
-            "wrote {} ({}x{})",
-            output.display(),
-            pixmap.width(),
-            pixmap.height()
-        );
-        written += 1;
+    let indices: Vec<usize> = (0..total)
+        .filter(|index| match &selector {
+            Some(selector) => selector.includes_page_index(*index),
+            None => true,
+        })
+        .collect();
+    if indices.is_empty() {
+        eprintln!("typst: the page ranges selected no page");
+        return EXIT_ERROR;
     }
 
-    if written == 0 {
-        eprintln!("typst: the page ranges selected no page");
+    let jobs = if args.jobs == 0 {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(indices.len())
+    } else {
+        args.jobs.min(indices.len())
+    };
+
+    // 单页或单线程直接跑，避免为了一页起线程。
+    let results: Vec<(usize, Result<String, String>)> = if jobs <= 1 {
+        indices
+            .iter()
+            .map(|&index| (index, render_page(document, index, total, args, kind)))
+            .collect()
+    } else {
+        let chunk = indices.len().div_ceil(jobs);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = indices
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|&index| (index, render_page(document, index, total, args, kind)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        })
+    };
+
+    let mut failures = 0;
+    for (_, result) in &results {
+        match result {
+            Ok(message) => println!("{message}"),
+            Err(message) => {
+                eprintln!("typst: {message}");
+                failures += 1;
+            }
+        }
+    }
+    if failures > 0 {
         return EXIT_ERROR;
     }
     EXIT_OK
 }
 
-fn png_path(args: &CompileArgs, page: usize, total: usize) -> PathBuf {
+/// 渲染并写出一页，返回给人看的一行（`wrote out.png (800x1131)`）。
+fn render_page(
+    document: &PagedDocument,
+    index: usize,
+    total: usize,
+    args: &CompileArgs,
+    kind: PageKind,
+) -> Result<String, String> {
+    let page = &document.pages()[index];
+    match kind {
+        PageKind::Png => {
+            let output = page_path(args, index + 1, total, "png");
+            let pixel_per_pt = f64::from(args.ppi) / 72.0;
+            let pixmap = typst_render::render(
+                page,
+                &RenderOptions {
+                    pixel_per_pt: pixel_per_pt.into(),
+                    render_bleed: false,
+                },
+            );
+            // 先补父目录：模型经常写 `-o out/page-{p}.png` 而目录还没建。
+            if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create `{}`: {error}", parent.display()))?;
+            }
+            pixmap
+                .save_png(&output)
+                .map_err(|error| format!("cannot write `{}`: {error}", output.display()))?;
+            Ok(format!(
+                "wrote {} ({}x{})",
+                output.display(),
+                pixmap.width(),
+                pixmap.height()
+            ))
+        }
+        PageKind::Svg => {
+            let output = page_path(args, index + 1, total, "svg");
+            if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create `{}`: {error}", parent.display()))?;
+            }
+            let svg = typst_svg::svg(page, &typst_svg::SvgOptions::default());
+            std::fs::write(&output, svg.as_bytes())
+                .map_err(|error| format!("cannot write `{}`: {error}", output.display()))?;
+            Ok(format!("wrote {} ({})", output.display(), human_size(svg.len())))
+        }
+    }
+}
+
+/// HTML 导出（typst 0.15 的 `Feature::Html`，上游仍标注"开发中"）。
+fn export_html(world: &TypstWorld, args: &CompileArgs) -> i32 {
+    let compiled = typst::compile::<typst_html::HtmlDocument>(world);
+    for warning in &compiled.warnings {
+        report(world, warning, args.diagnostics);
+    }
+    let document = match compiled.output {
+        Ok(document) => document,
+        Err(errors) => {
+            for error in &errors {
+                report(world, error, args.diagnostics);
+            }
+            return EXIT_ERROR;
+        }
+    };
+    let html = match typst_html::html(
+        &document,
+        &typst_html::HtmlOptions { pretty: true },
+    ) {
+        Ok(html) => html,
+        Err(errors) => {
+            for error in &errors {
+                report(world, error, args.diagnostics);
+            }
+            return EXIT_ERROR;
+        }
+    };
+    let output = args
+        .output
+        .clone()
+        .unwrap_or_else(|| args.input.with_extension("html"));
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("typst: cannot create `{}`: {error}", parent.display());
+        return EXIT_ERROR;
+    }
+    if let Err(error) = std::fs::write(&output, html.as_bytes()) {
+        eprintln!("typst: cannot write `{}`: {error}", output.display());
+        return EXIT_ERROR;
+    }
+    println!("wrote {} ({})", output.display(), human_size(html.len()));
+    EXIT_OK
+}
+
+fn page_path(args: &CompileArgs, page: usize, total: usize, extension: &str) -> PathBuf {
     let base = args
         .output
         .clone()
-        .unwrap_or_else(|| args.input.with_extension("png"));
+        .unwrap_or_else(|| args.input.with_extension(extension));
     let text = base.to_string_lossy();
     if text.contains("{p}") {
         return PathBuf::from(text.replace("{p}", &page.to_string()));
@@ -556,11 +832,140 @@ fn png_path(args: &CompileArgs, page: usize, total: usize) -> PathBuf {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "page".to_string());
-    let extension = base
+    let ext = base
         .extension()
         .map(|ext| ext.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "png".to_string());
-    base.with_file_name(format!("{stem}-{page}.{extension}"))
+        .unwrap_or_else(|| extension.to_string());
+    base.with_file_name(format!("{stem}-{page}.{ext}"))
+}
+
+
+// ---------------------------------------------------------------------------
+// query
+// ---------------------------------------------------------------------------
+
+/// 按 `<label>` 查询元素并打印（`typst query doc.typ '<intro>'`）。
+///
+/// 只支持标签选择器：通用的 `heading.where(level: 1)` 需要把选择器当 typst
+/// 表达式求值（typst 0.15 走 Engine），成本远高于收益；标签是实践中最常用的
+/// 锚点，先把它做对。
+fn query(args: &[String]) -> i32 {
+    let mut input: Option<PathBuf> = None;
+    let mut selector_text: Option<String> = None;
+    let mut root: Option<PathBuf> = None;
+    let mut font_paths: Vec<PathBuf> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let (flag, inline) = split_flag(&args[index]);
+        match flag {
+            "--root" => match take_value(args, &mut index, inline, flag) {
+                Ok(value) => root = Some(PathBuf::from(value)),
+                Err(message) => {
+                    eprintln!("typst: {message}");
+                    return EXIT_USAGE;
+                }
+            },
+            "--font-path" => match take_value(args, &mut index, inline, flag) {
+                Ok(value) => font_paths.extend(
+                    value
+                        .split(',')
+                        .filter(|path| !path.is_empty())
+                        .map(PathBuf::from),
+                ),
+                Err(message) => {
+                    eprintln!("typst: {message}");
+                    return EXIT_USAGE;
+                }
+            },
+            other if other.starts_with('-') => {
+                eprintln!("typst: unknown option `{other}`");
+                return EXIT_USAGE;
+            }
+            _ => {
+                if input.is_none() {
+                    input = Some(PathBuf::from(&args[index]));
+                } else if selector_text.is_none() {
+                    selector_text = Some(args[index].clone());
+                } else {
+                    eprintln!("typst: unexpected extra argument `{}`", args[index]);
+                    return EXIT_USAGE;
+                }
+            }
+        }
+        index += 1;
+    }
+    let (Some(input), Some(selector_text)) = (input, selector_text) else {
+        eprintln!("usage: typst query <file.typ> '<label>'");
+        return EXIT_USAGE;
+    };
+
+    // `<intro>` → Label；其它形态明确报不支持。
+    let name = selector_text.trim();
+    let Some(label_name) = name.strip_prefix('<').and_then(|rest| rest.strip_suffix('>')) else {
+        eprintln!(
+            "typst: only label selectors like `<intro>` are supported, got `{name}`"
+        );
+        return EXIT_USAGE;
+    };
+    let Some(label) = Label::new(typst_utils::PicoStr::intern(label_name)) else {
+        eprintln!("typst: empty label");
+        return EXIT_USAGE;
+    };
+    let selector = Selector::Label(label);
+
+    let root = root.unwrap_or_else(|| {
+        input
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    });
+    let root = match std::fs::canonicalize(&root) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("typst: cannot open root `{}`: {error}", root.display());
+            return EXIT_ERROR;
+        }
+    };
+    let input = match std::fs::canonicalize(&input) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("typst: cannot read input `{}`: {error}", input.display());
+            return EXIT_ERROR;
+        }
+    };
+    let Ok(vpath) = VirtualPath::virtualize(&root, &input) else {
+        eprintln!("typst: input is outside the root");
+        return EXIT_ERROR;
+    };
+    let main_id = FileId::new(RootedPath::new(VirtualRoot::Project, vpath));
+    let text = match std::fs::read_to_string(&input) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("typst: cannot read input `{}`: {error}", input.display());
+            return EXIT_ERROR;
+        }
+    };
+    let dirs = font_dirs(&font_paths);
+    let fonts = world::load_fonts(&dirs);
+    let world = TypstWorld::new(root, Source::new(main_id, text), fonts, Dict::new());
+
+    let compiled = typst::compile::<PagedDocument>(&world);
+    let document = match compiled.output {
+        Ok(document) => document,
+        Err(errors) => {
+            for error in &errors {
+                report(&world, error, Diagnostics::Short);
+            }
+            return EXIT_ERROR;
+        }
+    };
+    let matches = document.introspector().query(&selector);
+    println!("{} match(es)", matches.len());
+    for content in matches.iter() {
+        println!("{}", content.repr().to_string());
+    }
+    EXIT_OK
 }
 
 // ---------------------------------------------------------------------------
@@ -568,7 +973,7 @@ fn png_path(args: &CompileArgs, page: usize, total: usize) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 /// 把一条 typst 诊断打成 `path:line:col: error: message`，模型读起来最省事。
-fn report(world: &TypstWorld, diagnostic: &SourceDiagnostic) {
+fn report(world: &TypstWorld, diagnostic: &SourceDiagnostic, format: Diagnostics) {
     let location = location(world, diagnostic).map(|at| format!("{at}: "));
     let severity = match diagnostic.severity {
         typst::diag::Severity::Error => "error",
@@ -579,9 +984,25 @@ fn report(world: &TypstWorld, diagnostic: &SourceDiagnostic) {
         location.unwrap_or_default(),
         diagnostic.message
     );
+    if format == Diagnostics::Full {
+        // `full` 多打一行出错处的源码：人读比 `short` 直观，但模型不需要。
+        if let Some(line) = snippet(world, diagnostic) {
+            eprintln!("  {line}");
+        }
+    }
     for hint in &diagnostic.hints {
         eprintln!("  hint: {}", hint.v);
     }
+}
+
+/// 出错位置那一行的原文（`--diagnostic-format full` 用）。
+fn snippet(world: &TypstWorld, diagnostic: &SourceDiagnostic) -> Option<String> {
+    let id = diagnostic.span.id()?;
+    let range = world.range(diagnostic.span)?;
+    let source = world.source(id).ok()?;
+    let (line, _) = source.lines().byte_to_line_column(range.start)?;
+    let text = source.text().lines().nth(line)?;
+    Some(text.trim().to_string())
 }
 
 fn location(world: &TypstWorld, diagnostic: &SourceDiagnostic) -> Option<String> {
@@ -672,6 +1093,7 @@ fn human_size(bytes: usize) -> String {
 
 fn fonts(args: &[String]) -> i32 {
     let mut explicit = Vec::new();
+    let mut variants = false;
     let mut index = 0;
     while index < args.len() {
         let (flag, inline) = split_flag(&args[index]);
@@ -688,6 +1110,7 @@ fn fonts(args: &[String]) -> i32 {
                     return EXIT_USAGE;
                 }
             },
+            "--variants" => variants = true,
             other => {
                 eprintln!("typst: unknown option `{other}`");
                 return EXIT_USAGE;
@@ -713,7 +1136,15 @@ fn fonts(args: &[String]) -> i32 {
             .iter()
             .map(|font| {
                 let info = font.info();
-                format!("{} ({:?})", info.family, info.variant.style)
+                if variants {
+                    // `--variants`：把字重/字宽也列出来，多字重字体才分得清。
+                    format!(
+                        "{} ({:?} {} {})",
+                        info.family, info.variant.style, info.variant.weight, info.variant.stretch
+                    )
+                } else {
+                    format!("{} ({:?})", info.family, info.variant.style)
+                }
             })
             .collect();
         println!("  {} — {}", path.display(), families.join(", "));
@@ -772,6 +1203,12 @@ mod tests {
             font_paths: Vec::new(),
             pages: None,
             standards: Vec::new(),
+            jobs: 0,
+            deps: None,
+            deps_format: DepsFormat::Make,
+            inputs: Vec::new(),
+            timings: false,
+            diagnostics: Diagnostics::Short,
         };
         assert_eq!(png_path(&args, 1, 1), PathBuf::from("doc.png"));
         assert_eq!(png_path(&args, 2, 3), PathBuf::from("doc-2.png"));

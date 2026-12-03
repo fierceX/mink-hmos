@@ -24,6 +24,10 @@ typst = "=0.15.1"
 typst-layout = "=0.15.1"
 typst-pdf = "=0.15.1"
 typst-render = "=0.15.1"
+typst-svg = "=0.15.1"
+typst-html = "=0.15.1"
+# `Label::new` 收的是 `PicoStr`（查询子命令用）。
+typst-utils = "=0.15.1"
 # 本地时间：设备时区只有 libc 知道（`localtime_r`）。
 libc = "0.2"
 # PNG 编码是 tiny-skia 的 `png-format` 特性，typst-render 已经带上了；这里显式
