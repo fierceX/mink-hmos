@@ -68,6 +68,27 @@ pub struct IecClient {
     socket: String,
 }
 
+/// 连接 IEC socket；运行时可能还在后台准备（宿主把 ensure 挪出了启动路径），
+/// 短时间内轮询等待而不是直接失败。
+fn connect_with_retry(socket: &str, deadline: std::time::Duration) -> std::io::Result<UnixStream> {
+    let start = std::time::Instant::now();
+    loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => {
+                let transient = matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                );
+                if !transient || start.elapsed() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
 impl IecClient {
     pub fn new(socket: impl Into<String>) -> Self {
         Self {
@@ -214,7 +235,7 @@ impl IecClient {
             keep.push(fd);
         }
 
-        let mut stream = UnixStream::connect(&self.socket)?;
+        let mut stream = connect_with_retry(&self.socket, std::time::Duration::from_secs(5))?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
 

@@ -1,4 +1,5 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { display } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import mink from 'libmink_mobile.so';
 import { IecRuntime } from '../service/IecRuntime';
@@ -108,13 +109,30 @@ struct Index {
   @StorageLink('minkSessionsChanged') sessionsChanged: number = 0;
   /** 保存页切换了默认工作区：需要重建服务并重载页面。 */
   @StorageLink('minkWorkspaceChanged') workspaceChanged: number = 0;
+  /** WebView 首次绘制完成后才揭开：之前用同色遮罩盖住白屏/半成品。 */
+  @State revealed: boolean = false;
+  /** 运行时准备只做一次（首屏绘制完成后开始）。 */
+  private runtimesPrepared: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
 
   aboutToAppear(): void {
-    // 让首帧先渲染：解压与 init/startServer 都是同步或长耗时操作。
+    // 首帧就要按真实尺寸排版：从 display 同步取屏幕宽度（vp ≈ CSS px），
+    // 交给 `javaScriptOnDocumentStart` 在页面脚本之前注入。`window.innerWidth`
+    // 在某些时机是 0 或旧值，会让手机上先按宽屏画一帧侧栏再收回（闪一下）。
+    try {
+      const screen = display.getDefaultDisplaySync();
+      if (screen.densityPixels > 0) {
+        AppStorage.setOrCreate('minkViewportWidth',
+          Math.round(screen.width / screen.densityPixels));
+      }
+    } catch (e) {
+      console.info(`[mink-app] viewport probe failed: ${(e as BusinessError).message}`);
+    }
+    // 让出首帧即可，不必硬等 200ms：`ensure*` 都是 await（不阻塞 UI 线程），
+    // 真正同步的只有 init + startServer（实测 ~45ms）。
     setTimeout(() => {
       void this.boot();
-    }, 200);
+    }, 0);
   }
 
   /**
@@ -129,6 +147,23 @@ struct Index {
    * - C 扩展（含 numpy/pandas/scipy 的 `.so`）在 app 的 lib 目录，
    *   那是设备上唯一允许 `dlopen` 的位置，直接写进 `PYTHONPATH`。
    */
+  /**
+   * Python 的 `PYTHONPATH`：运行时 zip 列表 + 应用 lib 目录（C 扩展）。
+   *
+   * 启动时**不等**解压完成也要给 `init` 一个正确的值：路径是固定的，先登记
+   * 好，解压由后台补；`init` 只是把它设成环境变量。
+   */
+  private pythonPath(home: string): string {
+    const runtime = `${home}/python-runtime`;
+    return [
+      `${runtime}/python312.zip`,
+      `${runtime}/site-packages.zip`,
+      `${runtime}/extras`,
+      `${runtime}/xlsxwriter.zip`,
+      '/data/storage/el1/bundle/libs/arm64'
+    ].join(':');
+  }
+
   private async ensurePythonRuntime(home: string): Promise<string | undefined> {
     const runtime = `${home}/python-runtime`;
     const marker = `${runtime}/.ready`;
@@ -211,13 +246,7 @@ struct Index {
     }
 
     // C 扩展：应用安装后的 lib 目录（真实路径，Python 可直接 import）。
-    return [
-      `${runtime}/python312.zip`,
-      `${runtime}/site-packages.zip`,
-      `${runtime}/extras`,
-      `${runtime}/xlsxwriter.zip`,
-      '/data/storage/el1/bundle/libs/arm64'
-    ].join(':');
+    return this.pythonPath(home);
   }
 
   /**
@@ -289,48 +318,70 @@ struct Index {
       }
       this.seedInstructions(home);
 
-      // 原生 CPython：解释器随包（libpython3.12.so），运行时全套（标准库 /
-      // 三方包 / C 扩展）释放到沙箱后作为 PYTHONPATH 交给 Rust 侧。
-      const stdlib = await this.ensurePythonRuntime(home);
+      // 两个运行时路径都是**可推算的**，没必要等它们真正就绪才起服务：
+      // 先用 init + startServer（~45ms 同步）把 WebView 挂上，Python 解压与
+      // IEC launcher 铺路放到后台并行。`IecClient` 连接失败会自动重试，
+      // `Python` 真要跑时运行时通常已经解好了。
+      const stdlib = this.pythonPath(home);
+      const iecSocket = '/data/storage/el2/base/files/iec-exec.sock';
 
-      // IEC 执行核：整套初始化（fake root 目录、launcher、toybox applet
-      // 枚举、/bin/sh 包装器）由搬来的 IecRuntime 完成，与参考项目一致。
-      let iecReady: string | undefined = undefined;
-      try {
+      // launcher 指纹没命中（首装/刚更新）时，IEC 要重写 200+ 个 launcher 并
+      // 枚举 toybox applet —— 这件事必须在安静窗口做：放到首屏之后会和
+      // WebView 抢 CPU，枚举超时的结果是整轮会话都没有 `ls` 之类的基础命令。
+      // 指纹命中时准备只剩探针 + 起服务（~65ms），延后到首屏之后。
+      const warmRuntimes = IecRuntime.launchersCached();
+      if (!warmRuntimes) {
         const context = getContext(this) as common.UIAbilityContext;
-        const iecErr: string = await IecRuntime.ensure(context);
-        if (iecErr === '') {
-          iecReady = '/data/storage/el2/base/files/iec-exec.sock';
-          console.info('[mink-app] IEC runtime ready');
-        } else {
-          console.info(`[mink-app] IEC runtime failed: ${iecErr}`);
-        }
-      } catch (e) {
-        console.info(`[mink-app] IEC ensure threw: ${(e as BusinessError).message}`);
-      }
-
-      // d.ts 声明的是 `string | null`：显式归一，避免 ArkTS 严格模式下的
-      // `undefined` 不兼容。
-      mink.init(home, 'deepseek-v4-flash', 2, stdlib ?? null, iecReady ?? null);
-
-      if (stdlib !== undefined) {
-        try {
-          console.info(`[mink-app] native python: ${mink.probeNativePython(stdlib)}`);
-        } catch (e) {
-          console.info(`[mink-app] native python failed: ${(e as BusinessError).message}`);
+        const err: string = await IecRuntime.ensure(context);
+        if (err !== '') {
+          console.info(`[mink-app] IEC runtime unavailable: ${err}`);
         }
       }
-
+      mink.init(home, 'deepseek-v4-flash', 2, stdlib, iecSocket);
       const port = mink.startServer();
+
       this.url = `http://127.0.0.1:${port}/`;
+      // 兜底：页面加载失败/回调不来时，别让遮罩一直盖着。
+      setTimeout(() => { this.revealed = true; }, 5000);
       // 原生页面通过 loopback HTTP 调会话 API（与 Web 工作台同一套），
       // 端口放 AppStorage 里共享，省得每个页面都从 URL 里解析。
       AppStorage.setOrCreate('minkPort', port);
-      console.info(`[mink-app] web ui at ${this.url}, python=${stdlib !== undefined}`);
+      console.info(`[mink-app] web ui at ${this.url}`);
+
     } catch (e) {
       this.error = (e as BusinessError).message;
       console.info(`[mink-app] boot failed: ${this.error}`);
     }
+  }
+
+  /**
+   * 后台准备重资产：原生 CPython 运行时（首次安装要解 147MB）与 IEC 执行核
+   * （launcher 指纹命中时只做探针 + 起服务）。失败只记日志，不影响 Web UI。
+   */
+  private async prepareRuntimes(home: string): Promise<void> {
+    // 两者互不依赖：并行启动，免得某次升级重解 fonts.zip 时把 IEC 也拖住。
+    await Promise.all([
+      this.ensurePythonRuntime(home).then(
+        (stdlib: string | undefined): void => {
+          if (stdlib === undefined) {
+            console.info('[mink-app] python runtime missing');
+          }
+        },
+        (e: BusinessError): void => {
+          console.info(`[mink-app] python prepare failed: ${e.message}`);
+        },
+      ),
+      IecRuntime.ensure(getContext(this) as common.UIAbilityContext).then(
+        (iecErr: string): void => {
+          if (iecErr !== '') {
+            console.info(`[mink-app] IEC runtime unavailable: ${iecErr}`);
+          }
+        },
+        (e: BusinessError): void => {
+          console.info(`[mink-app] iec prepare failed: ${e.message}`);
+        },
+      ),
+    ]);
   }
 
   /**
@@ -400,11 +451,53 @@ struct Index {
     return true;
   }
 
+  /** 文档开始前注入的脚本：把原生测得的窗口宽度交给前端首帧排版。 */
+  private static viewportScript(): ScriptItem[] {
+    const width: number = AppStorage.get<number>('minkViewportWidth') ?? 0;
+    // `scriptRules` 在这个 SDK 里是 URL 规则字符串数组，`*` 表示所有来源。
+    const script: string = `window.__minkViewportWidth=${width};`;
+    const item: ScriptItem = {
+      script: script,
+      scriptRules: ['*'],
+    };
+    return [item];
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
+      if (this.url !== '' && !this.revealed) {
+        // 首帧之前盖一层同色底：ArkWeb 的第一次光栅化可能只画出白底或半成品，
+        // 露出来就是"闪一下"。颜色与启动窗口一致，揭开时没有跳色。
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.app_background'))
+      }
       if (this.url !== '') {
+        // `Web` 的 `src` 只在创建时读取（状态变化不会触发导航），控制器也要
+        // 等组件创建后才可用，所以只能等 url 就绪再创建（引擎本身已由
+        // `EntryAbility.onCreate` 的 `initializeWebEngine()` 预热）。
         // React 前端需要 localStorage / IndexedDB 才能持久化 UI 状态。
         Web({ src: this.url, controller: this.controller })
+          .onPageEnd(() => {
+            this.revealed = true;
+            // 重资产放到首屏之后：IEC / Python 的准备都在 JS 主线程上，
+            // 放在 WebView 创建前后会直接拖慢首屏。
+            // `onPageEnd` 仍早于首次内容绘制：再让出 800ms，等首屏稳定后
+            // 才铺 IEC / Python，避免和绘制抢主线程。
+            if (!this.runtimesPrepared) {
+              this.runtimesPrepared = true;
+              setTimeout(() => {
+                void this.prepareRuntimes(`${getContext(this).filesDir}`);
+              }, 800);
+            }
+          })
+          .onFirstContentfulPaint(() => {
+            this.revealed = true;
+          })
+          // 在任何页面脚本之前注入窗口宽度（vp ≈ CSS px）：前端首帧就按真实
+          // 尺寸排版，不依赖 `window.innerWidth` 的可用时机。
+          .javaScriptOnDocumentStart(Index.viewportScript())
           .domStorageAccess(true)
           .databaseAccess(true)
           .javaScriptAccess(true)
@@ -423,15 +516,15 @@ struct Index {
           .height('100%')
       } else {
         Column({ space: 8 }) {
-          LoadingProgress().width(48).height(48)
-          Text(this.error === '' ? 'starting mink…' : `start failed: ${this.error}`)
-            .fontSize(14)
-            .textAlign(TextAlign.Center)
-            .padding(24)
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
+            LoadingProgress().width(48).height(48)
+            Text(this.error === '' ? 'starting mink…' : `start failed: ${this.error}`)
+              .fontSize(14)
+              .textAlign(TextAlign.Center)
+              .padding(24)
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
       }
     }
     .width('100%')

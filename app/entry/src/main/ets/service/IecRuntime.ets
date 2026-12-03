@@ -169,6 +169,11 @@ export class IecRuntime {
     IecRuntime.activeRuns--;
   }
 
+  /** launcher 指纹是否命中（同步、很便宜）：命中才可以延后准备。 */
+  static launchersCached(): boolean {
+    return IecRuntime.launchersFresh(IecRuntime.launcherFingerprint());
+  }
+
   // 启动 exec/tty 服务并铺好 launcher。返回空串表示可用，否则是原因。
   static ensure(context: common.UIAbilityContext): Promise<string> {
     if (IecRuntime.started) {
@@ -183,6 +188,58 @@ export class IecRuntime {
     return IecRuntime.ensureTask;
   }
 
+  /** launcher 指纹文件：换包/换库才重写。 */
+  private static readonly LAUNCHER_STAMP: string = SYSROOT + '/.launcher-stamp';
+
+  /**
+   * 命令 .so 的指纹。
+   *
+   * 冷启动每次清空 `<sysroot>/bin` 再全量重写 launcher（200+ 个文件）实测要
+   * 100ms 以上，而输入只有"构建了哪些命令库"。库的 size+mtime 不变就没必要
+   * 重写；升级替换 .so 后指纹变化，自然重写一遍。
+   */
+  private static launcherFingerprint(): string {
+    const parts: string[] = ['launcher-v1'];
+    try {
+      for (const name of fileIo.listFileSync(BUNDLE_LIBS)) {
+        if (!name.endsWith('.so')) {
+          continue;
+        }
+        try {
+          const st = fileIo.statSync(BUNDLE_LIBS + name);
+          parts.push(`${name}:${st.size}:${Math.floor(st.mtime)}`);
+        } catch {
+          parts.push(`${name}:?`);
+        }
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'cannot fingerprint libs: %{public}s', JSON.stringify(e));
+      return '';
+    }
+    parts.sort();
+    return parts.join('|');
+  }
+
+  /** 指纹一致且关键 launcher 还在，就跳过重写。 */
+  private static launchersFresh(fingerprint: string): boolean {
+    if (fingerprint === '') {
+      return false;
+    }
+    try {
+      if (!fileIo.accessSync(IecRuntime.LAUNCHER_STAMP)) {
+        return false;
+      }
+      if (fileIo.readTextSync(IecRuntime.LAUNCHER_STAMP).trim() !== fingerprint) {
+        return false;
+      }
+      // 目录被清理过时指纹还在，补一次存在性检查。
+      return fileIo.accessSync(BIN_DIR + 'sh') && fileIo.accessSync(BIN_DIR + 'ls');
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'stamp check failed: %{public}s', JSON.stringify(e));
+      return false;
+    }
+  }
+
   private static async doEnsure(context: common.UIAbilityContext): Promise<string> {
     try {
       initIecResourceManager(context.resourceManager);
@@ -195,15 +252,35 @@ export class IecRuntime {
         'caps packed=0x%{public}s chmod=%{public}d fork=%{public}d exec=%{public}d jit=%{public}d path=%{public}d',
         caps.packed.toString(16), caps.chmod, caps.fork, caps.exec, caps.jit, caps.path);
 
-      const launcherErr: string = IecRuntime.writeLaunchers();
-      if (launcherErr !== '') {
-        IecRuntime.startError = launcherErr;
-        return IecRuntime.startError;
+      const fingerprint: string = IecRuntime.launcherFingerprint();
+      if (IecRuntime.launchersFresh(fingerprint)) {
+        hilog.info(DOMAIN, TAG, 'launchers cached; skip rewrite');
+      } else {
+        const launcherErr: string = IecRuntime.writeLaunchers();
+        if (launcherErr !== '') {
+          IecRuntime.startError = launcherErr;
+          return IecRuntime.startError;
+        }
       }
 
+      // 上一次运行留下的 socket 文件会让 `accessSync` 误判为"已就绪"，
+      // 实际连上去是 Connection refused。先清掉，再起服务。
+      for (const stale of ['iec-exec.sock', 'iec-tty.sock']) {
+        try {
+          fileIo.unlinkSync(`${SYSROOT}/${stale}`);
+        } catch {
+          // 不存在就跳过。
+        }
+      }
       if (!startIecServer()) {
         IecRuntime.startError = 'IEC 服务启动失败（socket 建不出来）';
         return IecRuntime.startError;
+      }
+      // 服务是**异步**起来的：socket 出现前 `execStart` 会失败。每 50ms 轮询
+      // 一次（最多 2s），socket 一出现就继续，不必每次多等固定时长。
+      const execSocket: string = `${SYSROOT}/iec-exec.sock`;
+      for (let i = 0; i < 40 && !fileIo.accessSync(execSocket); i += 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
       }
       // 上一次运行（崩溃/被强停）留下的命令进程会被 init 收养，继续占内存。
       // 每个命令都带 IEC_JOB，启动时按这个标记清一遍。
@@ -216,13 +293,22 @@ export class IecRuntime {
         hilog.warn(DOMAIN, TAG, 'stale sweep failed: %{public}s', JSON.stringify(e));
       }
 
-      // toybox 到底有哪些 applet，以**这个库自己的回答**为准，不抄静态清单：
-      // 抄清单的后果是 diff/bc/hexdump 这类没编进去的 applet 也留一个 launcher，
-      // 执行时报 "Unknown command"；反过来 dd/md5sum/od 这些编进去的又没注册。
-      await IecRuntime.writeToyboxApplets();
-      // 放在 applet 枚举之后：writeToyboxApplets 会把 id/whoami/logname 注册成
-      // libtoybox 的 launcher，这里再用带兜底的包装器覆盖它们。
-      IecRuntime.writeIdentityWrappers();
+      // toybox applet 的枚举要**连上执行服务**，所以只能放在服务就绪之后。
+      // 只有重写过 launcher 时才需要（指纹命中说明上一轮已经铺好）。
+      if (!IecRuntime.launchersFresh(fingerprint)) {
+        const applets: number = await IecRuntime.writeToyboxApplets();
+        // 放在 applet 枚举之后：writeToyboxApplets 会把 id/whoami/logname 注册成
+        // libtoybox 的 launcher，这里再用带兜底的包装器覆盖它们。
+        IecRuntime.writeIdentityWrappers();
+        // 枚举失败就不盖章：否则这次失败会被缓存成"已就绪"，之后每次启动都缺
+        // ls/wc 这类 applet 命令。
+        if (applets > 0) {
+          writeTxtFile(IecRuntime.LAUNCHER_STAMP, fingerprint);
+        } else {
+          hilog.warn(DOMAIN, TAG, 'applets missing; will retry next start');
+        }
+      }
+
       // toybox xargs 的 -0/-a 在设备上只读第一行（libc getdelim 对非原始
       // stdin 的 FILE 流异常）；用包装器把 -0 转成换行、-a 转成 stdin 重定向。
 
@@ -604,10 +690,16 @@ export class IecRuntime {
   }
 
   // 按 `toybox` 自己的输出注册 applet。缓存到资源根，重启后不再跑一次。
-  private static async writeToyboxApplets(): Promise<void> {
+  private static async writeToyboxApplets(): Promise<number> {
     const header: string = IecRuntime.appletCacheHeader();
     let names: string[] = IecRuntime.readAppletCache(header);
-    if (names.length === 0) {
+    // 首次启动（或刚更新完）系统很忙，枚举可能超时。旧代码每次启动都重试，
+    // 所以偶发失败能自愈；现在有指纹缓存，失败一次就会一直缺命令——这里
+    // 显式重试几次，且**失败时不盖章**。
+    for (let attempt = 0; names.length === 0 && attempt < 20; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      }
       const listed: IecToyboxApplets = await IecRuntime.listToyboxApplets();
       names = listed.names;
       // 只缓存**完整**的清单：把超时/半截输出写进缓存，之后每次启动都会沿用
@@ -622,7 +714,7 @@ export class IecRuntime {
     }
     if (names.length === 0) {
       hilog.warn(DOMAIN, TAG, 'toybox applet list unavailable');
-      return;
+      return 0;
     }
     // 显式注册的命令优先：toybox 也有 nc，别把 libnc 的 launcher 覆盖掉。
     // 跳过空串 / `toybox` / explicitNames 的规则在 IecParsing.filterExplicit 里，
@@ -630,10 +722,14 @@ export class IecRuntime {
     const writable: string[] = filterExplicit(names, IecRuntime.explicitNames);
     let wrote: number = 0;
     for (const name of writable) {
-      wrote += writeSoLauncher(BIN_DIR + name, BUNDLE_LIBS + 'libtoybox.so',
-        'bsh_toybox_main', 2, 0);
+      // `writeSoLauncher` 返回 0 表示成功（与 `writeTxtFile` 一致）。
+      if (writeSoLauncher(BIN_DIR + name, BUNDLE_LIBS + 'libtoybox.so',
+        'bsh_toybox_main', 2, 0) === 0) {
+        wrote += 1;
+      }
     }
     hilog.info(DOMAIN, TAG, 'toybox applets: %{public}d registered', wrote);
+    return wrote;
   }
 
   private static readAppletCache(header: string): string[] {
@@ -695,7 +791,9 @@ export class IecRuntime {
         });
       }
       if (exited) {
-        const eofDeadline: number = Date.now() + 1000;
+        // 首装/更新后的第一次枚举常撞上 WebView 首屏，1s 不够；
+        // 清单只在没有缓存时跑一次，放宽到 3s 没有日常代价。
+        const eofDeadline: number = Date.now() + 3000;
         while (Date.now() < eofDeadline) {
           const tail = execPoll(id, 64 * 1024, 64 * 1024);
           out += tail.out;
@@ -717,7 +815,8 @@ export class IecRuntime {
         }
       }
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'list toybox applets failed: %{public}s', JSON.stringify(e));
+      const detail: string = e instanceof Error ? e.message : JSON.stringify(e);
+      hilog.warn(DOMAIN, TAG, 'list toybox applets failed: %{public}s', detail);
       return { names: [], complete: false };
     } finally {
       if (id >= 0) {

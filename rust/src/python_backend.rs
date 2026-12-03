@@ -42,6 +42,8 @@ impl PythonBackend for NativePythonBackend {
             .map(str::to_string)
             .collect();
 
+        // 首装时运行时可能还在解压：等 `.ready` 出现再起进程。
+        crate::wait_python_ready(std::time::Duration::from_secs(15));
         let outcome = self
             .client
             .run_argv(&argv, &cwd.to_string_lossy(), MAX_OUTPUT, request.timeout)

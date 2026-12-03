@@ -48,6 +48,7 @@ struct WorkspaceFilesPage {
   @State pending: IncomingFile[] = [];
 
   aboutToAppear(): void {
+    console.info('[mink-app] T save-page-appear');
     // 归一化后再比较：`params.path` 可能带尾斜杠（`.../files/`），那样
     // `cwd === root` 判不出来，根级的运行时目录过滤就失效了。
     this.root = normalizePath(`${getContext(this).filesDir}`);

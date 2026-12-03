@@ -93,6 +93,8 @@ impl PtcRuntime for NativePythonPtcRuntime {
             "PYTHONDONTWRITEBYTECODE=1".to_string(),
         ];
 
+        // 首装时运行时可能还在解压：等 `.ready` 出现再起进程。
+        crate::wait_python_ready_async(std::time::Duration::from_secs(15)).await;
         let mut spawned = match self.client.spawn(
             &argv,
             &spec.cwd.to_string_lossy(),

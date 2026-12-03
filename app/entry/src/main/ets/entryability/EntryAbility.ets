@@ -11,6 +11,7 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import router from '@ohos.router';
 import mink from 'libmink_mobile.so';
@@ -27,6 +28,15 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     // 分享进来的文件带一次性读权限，必须在这里立刻落盘（用户选目录时早没了）。
     this.stageShared(want, true);
+    // 非分享入口才会创建 WebView：提前把 ArkWeb 内核的动态库加载起来
+    // （官方建议在创建 Web 组件之前调用，全局只需一次），省 100~200ms 白屏。
+    if (readIncoming().length === 0) {
+      try {
+        webview.WebviewController.initializeWebEngine();
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'initializeWebEngine failed: %{public}s', JSON.stringify(e));
+      }
+    }
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {

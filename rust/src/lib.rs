@@ -36,6 +36,40 @@ static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0)
 static HOME: OnceLock<PathBuf> = OnceLock::new();
 /// IEC socket：`probe_native_python` 用它跑 `python3 -V`（不再链进程内解释器）。
 static IEC_SOCKET: OnceLock<String> = OnceLock::new();
+/// 首次安装时 Python 运行时还在后台解压（147MB，可能几秒）。`Python` /
+/// `RunCode` 直接起 `python3` 会撞到还没解完的 `extras/` 或 `fonts/`，
+/// 所以在执行前等 `<home>/python-runtime/.ready` 出现。
+pub(crate) fn wait_python_ready(budget: std::time::Duration) {
+    let Some(home) = HOME.get() else {
+        return;
+    };
+    let marker = home.join("python-runtime").join(".ready");
+    let start = std::time::Instant::now();
+    while !marker.exists() {
+        if start.elapsed() >= budget {
+            eprintln!("[mink-mobile] python runtime not ready after {budget:?}");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// 同上，异步版：PTC 的 RunCode 跑在 tokio 上，不能阻塞工作线程。
+pub(crate) async fn wait_python_ready_async(budget: std::time::Duration) {
+    let Some(home) = HOME.get() else {
+        return;
+    };
+    let marker = home.join("python-runtime").join(".ready");
+    let start = std::time::Instant::now();
+    while !marker.exists() {
+        if start.elapsed() >= budget {
+            eprintln!("[mink-mobile] python runtime not ready after {budget:?}");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 fn rt() -> Result<&'static tokio::runtime::Runtime> {
     RUNTIME
         .get()
@@ -252,6 +286,23 @@ fn default_workspace(home: &Path) -> PathBuf {
 
 /// 用 SO_REUSEADDR 绑定回环端口：重启时旧连接可能处于 TIME_WAIT，
 /// 直接 bind 会 EADDRINUSE。
+/// 首选固定端口：端口一变 origin 就变，ArkWeb 的 HTTP/代码缓存与前端
+/// `localStorage`（草稿、主题）会一起作废。被占用时退回内核分配。
+const PREFERRED_PORT: u16 = 18765;
+
+/// 绑定固定端口，失败时短暂重试（重启时旧监听可能还没释放）。
+fn bind_preferred(port: u16, attempts: u32) -> Option<std::net::TcpListener> {
+    for attempt in 0..attempts {
+        if let Ok(listener) = bind_loopback(port) {
+            return Some(listener);
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    None
+}
+
 fn bind_loopback(port: u16) -> std::io::Result<std::net::TcpListener> {
     use std::os::fd::FromRawFd;
     unsafe {
@@ -317,8 +368,8 @@ pub fn restart_server() -> Result<u32> {
     {
         let _ = shutdown.send(true);
     }
-    // 端口归零：新服务由内核分配，避开与正在关闭的旧监听抢同一个端口。
-    PORT.store(0, std::sync::atomic::Ordering::SeqCst);
+    // 端口保留：start_server 会带重试地重绑同一个端口，origin 不变，
+    // WebView 的缓存与 localStorage 都能续用。
     let registry = Arc::new(build()?);
     *REGISTRY
         .get()
@@ -400,20 +451,23 @@ pub fn start_server() -> Result<u32> {
 
     let runtime = rt()?;
     let requested = PORT.load(std::sync::atomic::Ordering::SeqCst);
-    let listener = if requested == 0 {
-        // 首次启动：端口 0 由内核分配，避免与设备上其他服务冲突。
-        runtime
-            .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
-            .map_err(|error| Error::from_reason(format!("cannot bind loopback: {error}")))?
+    // 重启优先沿用原端口（origin 不变）；首次启动优先固定端口。
+    let std_listener = if requested != 0 {
+        bind_preferred(requested, 20).or_else(|| bind_preferred(PREFERRED_PORT, 1))
     } else {
-        // 重启：沿用原端口，WebView 不需要改 URL；重绑失败则退回新端口。
-        match bind_loopback(requested) {
-            Ok(std_listener) => tokio::net::TcpListener::from_std(std_listener)
-                .map_err(|error| Error::from_reason(format!("cannot adopt listener: {error}")))?,
-            Err(_) => runtime
-                .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
-                .map_err(|error| Error::from_reason(format!("cannot bind loopback: {error}")))?,
+        bind_preferred(PREFERRED_PORT, 1)
+    };
+    let listener = match std_listener {
+        Some(std_listener) => {
+            // `from_std` 必须在 runtime 上下文里调用（否则 panic: no reactor）。
+            let _enter = runtime.enter();
+            tokio::net::TcpListener::from_std(std_listener)
+                .map_err(|error| Error::from_reason(format!("cannot adopt listener: {error}")))?
         }
+        // 固定端口被占用：退回内核分配，功能和缓存都还能用，只是这次 origin 变了。
+        None => runtime
+            .block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await })
+            .map_err(|error| Error::from_reason(format!("cannot bind loopback: {error}")))?,
     };
     let port = listener
         .local_addr()
