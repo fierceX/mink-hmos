@@ -18,7 +18,7 @@
 - `start_server` 补 `CompressionLayer`（gzip/brotli），与 `mink-server` 一致；
   tower-http 的默认 predicate 已排除 SSE（实测 `text/event-stream` 无
   `content-encoding`，不会被压缩缓冲拖慢每一帧）。
-- 外链与下载可用（`docs/web-external-links-and-downloads.md` 已落地）：
+- 外链与下载可用：
   `minkNative.openUrl(url)` 用 `Want` 拉起系统浏览器（只收 http/https）；
   `minkNative.canDownload()` 报告下载委托是否就绪，web 侧据此门控轨迹的
   「导出 HTML」；委托用 `WebDownloadDelegate` + `onBeforeDownload` 落到

@@ -1,120 +1,150 @@
 # Mink 鸿蒙 app
 
-> 更新日期：2026-11-29
+> 更新日期：2026-12-06
 
-把 mink agent 运行时搬到鸿蒙手机上：agent 在设备本机执行（`mink-core` 的会话层），
-LLM 推理走云端 API，UI 复用 mink 仓库 `apps/web` 的 React 工作台。
+agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/SSE），只有 LLM 推理走
+云端；UI 是 mink 仓库 `apps/web` 的 React 工作台，编译期由 `mink-server/build.rs` 跑
+`npm run build` 后嵌进 `.so`。
 
-面向人的入门与操作说明在 [README](./README.md)、[架构](./docs/architecture.md)、
-[构建](./docs/build.md) 与 [排障](./docs/troubleshooting.md)；本文件只写仓库契约与不变式。
+本文件只写**改动约束**。构建与签名见 [build](./docs/build.md)，进程模型见
+[architecture](./docs/architecture.md)，指标见 [performance](./docs/performance.md)，
+症状对照见 [troubleshooting](./docs/troubleshooting.md)，文件位置见 [README](./README.md)。
 
-## 仓库结构
+## 不变式
 
-```
-mink-mobile/
-  rust/                  Rust 桥接层（cdylib，NAPI 边界）
-    src/lib.rs           NAPI 导出：init / startServer / 会话操作 / 事件轮询
-    src/iec.rs           IEC 执行核客户端（设备禁止 execve，shell 靠它 fork+dlopen）
-    src/shell_backend.rs 把 IEC 接成 mink 的 `ShellBackend`
-    src/native_py.rs      PTC 运行时：`python3 -c bootstrap` 子进程 + stdio 控制通道
-    src/python_backend.rs 把 shell 里的 `python3` 接成 mink 的 PythonBackend
-    typst-cmd/           `typst` 命令（IEC 命令 .so，入口 iec_typst_main）
-  native/pycmd.c         `python3` 命令的 C 垫片（入口 iec_python_main）
-  app/                   HarmonyOS 工程（ArkTS + ArkWeb）
-    entry/src/main/ets/pages/Index.ets         加载 Web UI + 注入原生桥
-    entry/src/main/ets/pages/AppSettings.ets   原生应用设置（工作区根 / 下载目录权限）
-    entry/src/main/ets/pages/WorkspaceFiles.ets 文件管理器（打开 / 分享 / 删除）
-    entry/src/main/ets/pages/Workspaces.ets     删除工作区的对话（保留文件）
-    entry/libs/arm64-v8a/                      随包原生库（含 libpython / IEC / 命令 .so / libtypst）
-    entry/src/main/resources/rawfile/          Python 运行时、字体 zip、AGENTS.md 模板
-  Makefile               构建入口（`make help`）
-```
+下面每一条都对应代码里的注释；它们不是风格偏好，违反会直接让构建或会话失败。
 
-**运行时资产不进 git**：`app/entry/libs/arm64-v8a/*.so`、`rawfile/*.zip` 是构建输入，
-需要从 mink 仓库的 `third_party/` 与 CPython 构建产物复制（见下）。
+### 依赖 mink
 
-## 构建
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，靠 `[patch."https://github.com/fierceX/mink.git"]`
+  换成 `../../mink` 的路径依赖才能编。
+- **`refs/tags/v0.12.0` 在远端还不存在**（只有 `mink-core-v0.12.0`）。没有 `[patch]` 的环境
+  会解析失败；接 CI 前必须补推该 tag。
+- 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败
+  （lock 与 manifest 对不上是这个仓库踩过的坑）。
+- 不要改回 `branch = "main"`：主干一动构建就挂。
 
-```bash
-make help          # 目标一览
-make so            # 只编译 libmink_mobile.so
-make typst         # 只编译 libtypst.so（IEC 的 typst 命令）
-make pycli         # 只编译 libpycli.so（IEC 的 python3 命令）
-make sync          # 编译三个 .so 并复制到 app/entry/libs/arm64-v8a
-make build         # sync + 打包 hap
-make deploy DEVICE=192.168.3.174:34285
-```
+### `init()` 注入的环境变量
 
-Rust 侧交叉编译依赖 OpenHarmony NDK（`make NDK=...` 可覆盖）：
-
-- 链接器 `aarch64-unknown-linux-ohos-clang`
-- `-L app/entry/libs/arm64-v8a -lpython3.12`（解释器随包，见 `native_py.rs`）
-- `-Wl,-Bsymbolic-functions`（napi 模块注册需要，否则 PLT 绑定到未定义符号）
-
-## 依赖 mink 仓库
-
-`mink-server` 不在 crates.io，`mink-core` 的移动端接入面（`ShellBackend` /
-`PythonBackend` / `drive_bootstrap` / `BOOTSTRAP_PY`）也还没发版，所以两者都从源码取：
-
-```toml
-# rust/Cargo.toml
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", branch = "main", ... }
-mink-server = { git = "https://github.com/fierceX/mink.git", branch = "main", ... }
-
-# 本地开发时改指同级目录，改 mink 立即生效
-[patch."https://github.com/fierceX/mink.git"]
-mink-core   = { path = "../../mink/crates/mink-core" }
-mink-server = { path = "../../mink/crates/mink-server" }
-```
-
-CI 里应把 `branch = "main"` 换成 `rev = "<commit>"` 锁版本，否则 mink 主干一动
-构建就可能挂掉。
-
-## 平台约束（决定了很多设计）
-
-| 约束 | 表现 | 应对 |
+| 变量 | 值 | 约束 |
 |---|---|---|
-| `execve` 被禁（IEC 自报 `caps.exec = 0`） | 内置 `Bash` 工具、`subprocess_python` 全部不可用 | 注入 `ShellBackend`（IEC：fork + dlopen 命令 .so）；`Python` / `RunCode` 走同一个 `python3` 命令 |
-| 没有 LaTeX / Chrome / pandoc | 模型习惯的 PDF 工具链全部不可用 | 随包 `typst` 命令（同样是 IEC 命令 `.so`）：`.typ` → PDF/PNG，字体走随包目录 |
-| 参考项目的 `libpycmd.so` 是 socket 桩 | shell 里的 `python3` 连 `py-runner.sock` 失败（127） | 自己编 `native/pycmd.c` → `libpycli.so`：fork 后重置运行时再 `Py_BytesMain` |
-| 沙箱 `linkat` 被拒（`Permission denied`） | 图片缓存/附件的两阶段提交失败 | `ImageCache::commit`、`AttachmentStore::commit` 降级为 `rename` |
-| `os.environ` 在解释器初始化时缓存 | Rust 侧 `set_var` 对 Python 不可见 | 控制 fd 与 `sys.path` 在 Python 里直接注入 |
-| 目录 fsync 被拒 | 持久性确认失败 | 视为 best-effort，不影响正确性 |
-| `READ_WRITE_DOWNLOAD_DIRECTORY` 是受限权限 | debug 签名下不弹授权框 | 如实标注；上架时用正式证书 + ACL |
-| WebView 内存占用高（实测约 217 MB） | 低端机吃紧 | 已接受；必要时转混合方案 |
+| `MINK_HOME` / `HOME` | `<filesDir>/home` | 两个都要设，`load_user_layer` 两者都认 |
+| `MINK_FONTS_DIR` | `<filesDir>/python-runtime/fonts` | `typst` 与 matplotlib/Pillow 共用这一份 |
+| `MINK_PTC_BACKEND` / `MINK_PTC_MODE` | `native_python` / `tool`（无 stdlib 时 `off`） | 控制通道是每子进程的 `MINK_PTC_STDIO_CTRL=1`；IEC 只接受 stdio 三个 fd，fd 3 会被拒 |
+| `MINK_NATIVE_PYTHON_STDLIB` | `python312.zip:…:/data/storage/el1/bundle/libs/arm64` | PYTHONPATH 形态；不设时 CPython 按 `argv[0]` 找 prefix 会退化 |
+| `MINK_ENABLED_TOOLS` | 按能力拼 | 见下 |
+| `MINK_CONTEXT_STRATEGY` | `fork_curator` | 见下 |
 
-## 原生 ↔ Web 的边界
+### 工具面
 
-**Web 设置**（`apps/web`）：模型 / 端点 / api_key / 工具——跨端通用。
-**原生设置**（`AppSettings.ets`）：工作区根目录、下载目录权限——平台专属。
+- 白名单**按能力拼**，不要在别处写死工具名：`RunCode` / `Python` 需 Python 运行时与 IEC
+  都在；`Bash` 需 IEC socket；`WebSearch` / `WebFetch` 恒在（`[web] client = false` 时
+  surface 自行隐藏）。
+- **`SelectProjection` 必须与 `MINK_CONTEXT_STRATEGY=fork_curator` 成对出现**。白名单显式
+  选了它而策略不是 `fork_curator` 时，`mink-core` 的 surface 解析会 `bail!`，**会话创建
+  直接失败**（不是隐藏工具）。
+- 环境变量在 `apply_env_overrides` 里晚于 user + project 合并，所以**手机端工作区级
+  `.minkrc` 的 `[context] strategy` 会被覆盖**。这是刻意代价，不要"修"。
+- MCP 元工具**不在这里判断**：hub 是后台异步连的，静态猜会抢跑（连完前建会话 →
+  `unknown tool`），由 `mink-server` 装配 `AgentOptions` 时按就绪状态增删。
 
-两者用 `javaScriptProxy` 连接：宿主导出 `window.minkNative`，Web 按存在性条件
-渲染入口（`data/native.ts` 的 `nativeBridge()`）。桌面浏览器没有这个对象，所以
-**同一份 web 资产不需要为平台分叉**。
+### 原生 ↔ Web 桥
+
+`window.minkNative` 只有这 9 个方法；`MinkBridge` 与 `methodList` 必须一一对应：
+
+| 方法 | 用途 | web 侧怎么用 |
+|---|---|---|
+| `getWorkspaceRoot()` | 当前工作区根（绝对路径） | 文件入口的初始目录 |
+| `openWorkspaceRoot()` | 打开原生设置页 | 侧边栏入口 |
+| `openWorkspaceFiles(path?)` | 打开原生文件管理器 | 侧边栏 / 设置页 |
+| `openFile(path)` | 系统预览沙箱内文件，返回 `bool` | `nativeBridge()?.openFile !== undefined` 才渲染 |
+| `shareFile(path)` | 分享沙箱内文件，返回 `bool` | 同上 |
+| `openUrl(url)` | 外链交系统浏览器，只收 http(s)，返回 `bool` | 统一走 `openExternalUrl` |
+| `canDownload()` | 下载委托是否就绪 | 轨迹「导出 HTML」的可见性 |
+| `setThemeMode(dark)` | 主题同步给原生页面 | 主题切换 |
+| `closeApp()` | 退出应用 | Web 没有可处理的返回时 |
+
+- web 侧一律用 mink 仓库 `data/native.ts` 的包装函数，不直接碰 `window.minkNative`。
+- 新增桥方法要同步三处：`MinkBridge`、`methodList`、`data/native.ts`。
+- **同一份 web 资产不分叉**：桌面没有这个对象，按存在性渲染，不要加平台分支。
+
+### 下载与外链必须走桥
+
+ArkWeb 没开 `onWindowNew`，`target="_blank"` / `window.open` 会被静默吞掉；
+`Content-Disposition: attachment` 也没有默认承接者。
+
+- 外链 → `openUrl`；非 http(s) 直接丢弃。
+- 下载 → `WebDownloadDelegate` 落到 `<filesDir>/downloads`，完成即 `toast` + 交给系统打开
+  （沙箱文件用户找不到，只写文件等于"点了没反应"）。
+- 原生宿主下的导出链接用 `download` 而**不是** `target="_blank"`：裸的同 frame 导航在
+  404 时会把整个应用换成 JSON 错误页。
+
+### 保活与清扫
+
+- `DATA_TRANSFER` 长时任务**只在 `hasRunningSessions()` 为真时**申请，回前台立即释放。
+  空转保活费电，也会被系统判为滥用。
+- `init()` 起的 30s task 按 `idle_close_secs`（1800s）关空闲会话，并清扫被 turn 超时强制
+  `Closed` 的 runtime。每 tick 重新从 `REGISTRY` 取 `Registry`——`restart_server` 会整体
+  替换它，spawn 时捕获的 `Arc` 会变成孤儿。
+
+## 改动落点
+
+| 要改什么 | 改这里 | 还要同步 |
+|---|---|---|
+| 工具白名单、环境变量、清扫 | `rust/src/lib.rs` 的 `init()` | — |
+| Shell 执行 | `rust/src/{iec,shell_backend}.rs` | — |
+| `Python` / `RunCode` | `rust/src/{native_py,python_backend}.rs`、`native/pycmd.c` | `make pycli` |
+| `typst` 命令 | `rust/typst-cmd/` | `make typst`；桌面可直接 `cargo run -p typst-cmd` 迭代 |
+| 桥方法 / 下载 / 生命周期 | `app/entry/src/main/ets/pages/Index.ets` | mink 仓库 `apps/web/src/data/native.ts` |
+| 原生页面（设置 / 文件 / 对话） | `app/entry/src/main/ets/pages/*.ets` | — |
+| 文件打开 / 分享 / 删除的权限判定 | `utils/{fileActions,protectedPaths}.ets` | — |
+| **Web UI 本身** | **不在本仓库**：mink 仓库 `apps/web` | 重编 `.so` 会自动构建并嵌入 |
+| 构建目标 / 签名 | `Makefile`、`scripts/` | — |
+
+## 设备平台约束
+
+这些是"别试图绕"的限制，代码形状因此可能看起来奇怪：
+
+| 约束 | 后果 | 现有应对 |
+|---|---|---|
+| `execve` 被禁（IEC 自报 `caps.exec = 0`） | `Bash`、`subprocess` 全部不可用 | 注入 `ShellBackend`（IEC `fork` + `dlopen` 命令 `.so`） |
+| 系统没有 `python3` | `Python` / `RunCode` 无解释器 | 随包 `libpython3.12.so` + `libpycli.so`，每次调用一个干净子进程 |
+| 参考项目的 `libpycmd.so` 是 socket 桩 | `python3` 连 `py-runner.sock` 失败 | 自编 `native/pycmd.c` → `libpycli.so` |
+| 沙箱 `linkat` 被拒 | 两阶段提交失败 | `ImageCache::commit`、`AttachmentStore::commit` 降级 `rename` |
+| `os.environ` 在解释器初始化时缓存 | Rust 侧 `set_var` 对 Python 不可见 | 控制 fd 与 `sys.path` 在 Python 里注入 |
+| 目录 fsync 被拒 | 持久性确认失败 | 视为 best-effort |
+| `READ_WRITE_DOWNLOAD_DIRECTORY` 是 `system_basic` 受限权限 | debug 签名不弹授权框，正式证书还要 AGC 的 ACL | **不申请**：工作区固定在沙箱，产物经分享/下载交给用户 |
+| 没有 LaTeX / Chrome / pandoc | 常规 PDF 工具链不可用 | 随包 `typst` 命令 |
+| WebView 常驻 194–217 MB | 低端机吃紧 | 已接受 |
 
 ## 验证
 
 ```bash
-make test                                   # Rust 侧 fmt + clippy（含 typst-cmd）
-cd rust && cargo clippy --all-targets -- -D warnings
-cd rust && cargo clippy -p typst-cmd --all-targets -- -D warnings
-# 前端在 mink 仓库：cd mink/apps/web && npx tsc --noEmit && npx vitest run
+make test                     # fmt + clippy(mink-mobile) + clippy(typst-cmd) + typst-cmd 单测
 ```
 
-`typst` 命令可以不经设备直接在桌面迭代（同一份实现）：
+前端在 mink 仓库：`cd ../mink/apps/web && npx tsc --noEmit && npx vitest run`。
 
-```bash
-cd rust && cargo run -p typst-cmd -- compile doc.typ -o doc.pdf
-cd rust && cargo run -p typst-cmd -- compile doc.typ -f png --ppi 144
-cd rust && cargo run -p typst-cmd -- fonts --font-path /some/fonts
-```
+构建与装机：`make sync` → `make build` → `make deploy DEVICE=<ip:port>`，细节见
+[build](./docs/build.md)。
 
-真机验收要点：`Bash` / `Python` / `RunCode`（含 `await tools.X()`）/ `WebSearch` /
-`WebFetch` / 图片附件与 Read 读图 / 上传文件 / 多工作区 / 后台保活 /
-`typst compile` 出 PDF 与 PNG。
+真机验收：`Bash` / `Python` / `RunCode`（含 `await tools.X()`）/ `WebSearch` / `WebFetch` /
+图片附件与读图 / 上传文件 / 多工作区 / 后台保活 / `typst compile` 出 PDF 与 PNG /
+轨迹「导出 HTML」（含 404 时不导航）/ 外链拉起系统浏览器 / 空闲会话被 reaper 关闭后返回 404。
 
-## 已知未完成
+## 已知陷阱
 
-- 深度保活策略（当前是 `dataTransfer` 长时任务，熄屏 30 秒验证存活）
-- 下载目录作为工作区：权限需正式证书 + ACL，UI 已就绪但入口在 debug 下禁用
-- 应用设置页排版（当前是功能优先的布局）
+| 现象 | 原因 |
+|---|---|
+| release 包里没有任何 ArkTS 日志 | release 构建吞掉 info 级日志（`console.info`、`hilog.info`），打点只能用 `console.error` |
+| Rust 的 `eprintln!` 在 hilog 里找不到 | 不进 hilog，端口之类只能从 `/proc/<pid>/net/tcp` 扫 |
+| 端口 | 首选固定 `18765`；端口一变 origin 就变，ArkWeb 缓存与 `localStorage` 一起作废 |
+| `aa start` 报 `10106102` | 设备锁屏，developer mode 下不会自动解锁；`power-shell wakeup` + 手动解锁 |
+| hilog 采样数据离谱 | pid 会复用，必须用时间窗（`aa start` 之后）过滤 |
+
+## 未完成
+
+- 深度保活策略（当前只有 `DATA_TRANSFER` 长时任务，熄屏 30 秒验证存活）。
+- 设备冷启动未测（清页缓存需 root），当前只有进程冷启动数据。
+- 原生设置页与文件页的排版打磨。
+- `refs/tags/v0.12.0` 未推，非 `[patch]` 环境编不过。

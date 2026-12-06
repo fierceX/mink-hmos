@@ -1,6 +1,6 @@
 # 架构
 
-> 更新日期：2026-11-29
+> 更新日期：2026-12-06
 
 进程模型、请求链路，以及原生与 Web 之间那条刻意画窄的边界。
 
@@ -10,10 +10,11 @@
 
 ```
 ┌───────────────────────────────────────────────────────────┐
-│ ArkTS（UIAbility / 三个 Page）                              │
+│ ArkTS（UIAbility / 四个 Page）                              │
 │   Index.ets         ArkWeb 宿主 + window.minkNative 桥      │
 │   AppSettings.ets   工作区位置与版本信息                       │
-│   WorkspaceFiles.ets 目录树（系统打开 / 分享）                │
+│   WorkspaceFiles.ets 目录树（系统打开 / 分享 / 删除）         │
+│   Workspaces.ets    删除一个工作区的全部对话                   │
 ├───────────────────────────────────────────────────────────┤
 │ ArkWeb（Chromium）                                          │
 │   http://127.0.0.1:<port>  ← mink 的 React 工作台            │
@@ -26,19 +27,42 @@
 └───────────────────────────────────────────────────────────┘
 ```
 
-没有子进程、没有外部运行时、没有第二份配置来源。
+**服务端没有独立进程**：HTTP 与 agent 内循环都在应用进程里，没有外部运行时，也没有第二份
+配置来源。工具执行会 fork 子进程（IEC 命令、`python3`），但全部在应用沙箱内，不依赖系统提供。
 
 ## 启动序列
 
-`Index.boot()` 按顺序做七件事，任何一步失败都会把错误显示在加载页：
+启动分两段：**先把 WebView 挂上，重资产延后**。这个结构是按实测调过的，
+分段耗时见 [性能](./performance.md)。
+
+`Index.aboutToAppear()`：
+
+1. 把 `downloadDelegateReady` 归零（页面实例重建时 controller 是新的）。
+2. 从 `display` 同步取屏幕宽度写进 `AppStorage('minkViewportWidth')`，供
+   `javaScriptOnDocumentStart` 在页面脚本之前注入——否则首帧会先按宽屏排一版再收回。
+3. `setTimeout(0)` 让出首帧后调 `boot()`。
+
+`Index.boot()`（同步路径，只做必要的）：
 
 1. 建工作区目录（`<filesDir>/workspace`）。
-2. 播种用户级配置：`rawfile/minkrc` → `<filesDir>/home/.minkrc`，**只在文件不存在时写**。
-3. 准备 Python 运行时：把 `rawfile/python312.zip` / `site-packages.zip` / `extras.zip` 解到 `<filesDir>/python-runtime`，写 `.ready` 标记；同时把 `rawfile/fonts.zip` 解到 `python-runtime/fonts/`。
-4. 播种全局指令：`rawfile/AGENTS.md` → `<filesDir>/.mink/AGENTS.md`（设备环境与 `typst` 用法，只在文件不存在时写）。
-5. 初始化 IEC 执行核（fake root、launcher、toybox applet）。
-6. `mink.init(home, model, 2, stdlib, iecSocket)`：Rust 侧建 Registry、注入后端、起 tokio 运行时。
-7. `mink.startServer()` 返回端口，ArkWeb 加载 `http://127.0.0.1:<port>`。
+2. 更新全局指令：把 `rawfile/AGENTS.md` 的标记块写进 `<filesDir>/.mink/AGENTS.md`，
+   只替换 `<!-- mink:device-env:begin/end -->` 之间的内容，块外的用户指令原样保留。
+3. launcher 指纹没命中（首装 / 刚更新）时 `await IecRuntime.ensure()`：要重写 200+ 个
+   launcher 并枚举 toybox applet，必须在安静窗口做，否则会和 WebView 抢 CPU。
+   指纹命中时这一步跳过。
+4. `mink.init(home, model, 2, stdlib, iecSocket)`：Rust 侧建 Registry、注入后端、起 tokio。
+5. `mink.startServer()` 返回端口，`this.url` 被赋值，`Web` 组件随之创建。
+
+`Web` 组件首次加载之后：
+
+6. 揭开首帧遮罩（`onPageEnd` 与 `onFirstContentfulPaint` 都置 `revealed = true`），
+   `onPageEnd` 里顺便注册下载委托——`setDownloadDelegate` 要求 controller 已绑定。
+7. 再让出 800 ms 调 `prepareRuntimes()`：解 Python 运行时（`python312.zip` /
+   `site-packages.zip` / `extras.zip` / `fonts.zip` → `<filesDir>/python-runtime`，
+   写 `.ready`）与补 IEC 准备，两者并行。
+
+**不随包播种 `.minkrc`**：用户级配置靠「应用设置 → 导入配置文件」写入，应用不会在
+工作区生成它。
 
 ## 请求链路
 
@@ -55,7 +79,26 @@ Web 工作台 ── POST /api/sessions/{id}/turn ──► mink-server
                                                           └─ RunCode → PtcRuntime
 ```
 
-事件经 `/api/sessions/{id}/stream`（SSE）推回浏览器；同一份数据也用于 ArkTS 侧的调试。
+事件经 `/api/sessions/{id}/stream`（SSE）推回浏览器。响应整体挂了 `CompressionLayer`
+（gzip/brotli），但 SSE 不受影响：tower-http 的默认 predicate 排除 `text/event-stream`，
+不会攒帧。
+
+原生页面不走 SSE：它们改完会话数据后靠 `AppStorage('minkSessionsChanged')` 触发
+`Index.onPageShow` 派发事件通知 Web（见下）。
+
+## 上下文投影
+
+mink 的选择投影（ForkCurator）在手机上是**强制开启**的：`MINK_ENABLED_TOOLS` 里含
+`SelectProjection`，同时 `MINK_CONTEXT_STRATEGY=fork_curator`。
+
+两者必须绑在一起：`mink-core` 的 surface 解析在「白名单显式选了 `SelectProjection`、
+策略却不是 `fork_curator`」时直接 `bail!`，会话创建失败。环境变量在 `apply_env_overrides`
+里晚于 user + project 合并，所以**工作区级 `.minkrc` 的 `[context] strategy` 在手机端被
+覆盖**——宿主在 init 时看不到每个工作区的配置，没有别的宿主侧解法。
+
+curator 是进程内的 `SubAgentExecutor`，只用 `Read` / `Grep` 读 `session://current*`，
+不需要 `execve`，设备上本来就能跑。投影分隔条由 `mink-server` 的 `ContextProjectionSink`
+经 SSE 推给 Web；轨迹视图按 `projection_outcome=committed` 过滤代次。
 
 ## 三条执行后端
 
@@ -143,11 +186,11 @@ ArkWeb 没开 `onWindowNew`、也没有默认下载承接者，所以 `target="_
 
 | 路径 | 内容 |
 |---|---|
-| `<filesDir>/home/.minkrc` | 用户级配置（首次启动播种，之后不覆盖） |
+| `<filesDir>/home/.minkrc` | 用户级配置（由「导入配置文件」或 Web 设置写入，应用不随包播种） |
 | `<filesDir>/home/app-settings.json` | 原生设置：工作区根目录 |
 | `<filesDir>/workspace` | 默认工作区 |
 | `<filesDir>/python-runtime/` | 解压后的标准库、三方包与 C 扩展；`fonts/` 是 typst 与 matplotlib 共用的字体 |
-| `<filesDir>/.mink/` | 会话元数据、图片缓存、artifacts；`AGENTS.md` 是全局指令（首次启动播种） |
+| `<filesDir>/.mink/` | 会话元数据、图片缓存、artifacts；`AGENTS.md` 是全局指令，每次启动只替换其中的 `mink:device-env` 标记块 |
 | `<filesDir>/downloads/` | Web 触发的下载（轨迹 HTML），文件名取 `Content-Disposition`；不在受保护前缀里，可分享/删除。下载完成即交给系统打开，不靠用户来这里找 |
 
 会话层在 `<filesDir>` 下的项目目录里保存 `conversation.jsonl`、`todos.json` 等，与桌面版同一套结构。

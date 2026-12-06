@@ -6,7 +6,7 @@
 
   ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
   ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
-  ![Runtime](https://img.shields.io/badge/runtime-mink%200.11.0-6E56CF)
+  ![Runtime](https://img.shields.io/badge/runtime-mink%200.12.0-6E56CF)
   ![Version](https://img.shields.io/badge/version-0.1.0-1A7F4E)
   ![Status](https://img.shields.io/badge/status-preview-FF8A3D)
   ![License](https://img.shields.io/badge/license-MIT-2EA043)
@@ -59,7 +59,7 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | `WebSearch` / `WebFetch` | DeepSeek `/v1/tools/` | 可用 |
 | 多工作区 | 每会话独立 `cwd` | 可用 |
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
-| 文件导出 | 原生目录树：打开 / 分享 | 可用 |
+| 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」 | 可用 |
 
 ## 截图
 
@@ -74,7 +74,7 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 
 ## 快速开始
 
-前置：macOS、DevEco 命令行工具（`devecocli`）、OpenHarmony NDK、Rust 1.99+、Node 20+、`git-lfs`。
+前置：macOS、DevEco 命令行工具（`devecocli`）、OpenHarmony NDK、Rust 1.99+、Node 22.22.2+、`git-lfs`。
 
 ```bash
 git lfs install && git lfs pull          # 原生库与 Python 运行时走 LFS
@@ -99,17 +99,22 @@ rust/                 Rust 桥接层（cdylib，NAPI 边界）
   src/shell_backend.rs  把 IEC 接成 mink 的 ShellBackend
   src/native_py.rs      PTC 运行时：`python3 -c bootstrap` 子进程 + stdio 控制通道
   src/python_backend.rs 把 shell 里的 `python3` 接成 mink 的 PythonBackend
+  typst-cmd/            `typst` 命令（IEC 命令 .so，入口 iec_typst_main）
+native/pycmd.c        `python3` 命令的 C 垫片（→ libpycli.so）
 
 app/                  HarmonyOS 工程
-  entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥
-  entry/src/main/ets/pages/AppSettings.ets     工作区位置与版本信息
+  entry/src/main/ets/entryability/EntryAbility.ets  生命周期与长时任务
+  entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥 + 下载委托
+  entry/src/main/ets/pages/AppSettings.ets     工作区位置、导入配置与版本信息
   entry/src/main/ets/pages/WorkspaceFiles.ets  文件管理器（打开 / 分享 / 删除）
   entry/src/main/ets/pages/Workspaces.ets      删除工作区的对话（保留文件）
-  entry/src/main/ets/entryability/EntryAbility.ets  生命周期与长时任务
+  entry/src/main/ets/service/IecRuntime.ets    IEC 运行时准备与 launcher 指纹
+  entry/src/main/ets/utils/                    文件动作、受保护路径、分享入口
   entry/libs/arm64-v8a/                        随包原生库（LFS）
   entry/src/main/resources/rawfile/            Python 运行时 zip（LFS）
 
-docs/                 架构、构建、排障、图标
+docs/                 架构、构建、性能、排障、图标
+scripts/              coldstart.py、release-sign.sh、release-app.sh
 Makefile              so → sync → build → deploy
 AGENTS.md             面向贡献者 / agent 的仓库契约
 ```
@@ -122,13 +127,16 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 状态与限制
 
-已验证（真机）：Bash、Python、RunCode（含工具桥接）、WebSearch/WebFetch、图片附件与读图、上传文件到工作区、多工作区、长时任务申请。
+已验证（真机）：Bash、Python、RunCode（含工具桥接）、WebSearch/WebFetch、图片附件与读图、
+上传文件到工作区、多工作区、长时任务申请、轨迹视图与「导出 HTML」、外链拉起系统浏览器、
+空闲会话清扫。
 
 限制：
 
-- 工作区固定在应用沙箱，不申请下载目录权限；素材用「上传文件」带入，产物通过系统分享导出。首次启动会创建 `hello/` 示例目录。
+- 工作区固定在应用沙箱，不申请下载目录权限；素材用「上传文件」带入，产物通过系统分享导出。
+  轨迹报告可「导出 HTML」，落到沙箱 `downloads/` 后直接交给系统打开。
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
-- ArkWeb + 双解释器常驻内存约 217 MB。
+- ArkWeb + 双解释器常驻内存约 194–217 MB（随 Web 内容变）。
 - 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
 - 仓库尚未配置 CI；`tag = "v0.12.0"` 依赖 mink 仓库先推 `v0.12.0`（目前远端只有 `mink-core-v0.12.0`）。
 
@@ -136,6 +144,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 - [架构](./docs/architecture.md)：进程模型、请求链路、原生 ↔ Web 边界、存储布局。
 - [构建](./docs/build.md)：工具链、交叉编译、资产来源、签名与权限。
+- [性能](./docs/performance.md)：冷启动与功耗的实测数据、口径、复现方式与可优化项。
 - [排障](./docs/troubleshooting.md)：常见失败的症状、原因与处理。
 - [AGENTS.md](./AGENTS.md)：仓库契约（平台约束、不变式、验证方式）。
 
