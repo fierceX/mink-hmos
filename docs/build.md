@@ -1,6 +1,6 @@
 # 构建与部署
 
-> 更新日期：2026-11-29
+> 更新日期：2026-12-06
 
 从零到真机跑通一轮对话所需的全部步骤。
 
@@ -12,7 +12,7 @@
 | DevEco 命令行工具 | 提供 `devecocli`（build / run / install）与 OpenHarmony SDK |
 | OpenHarmony NDK | 默认路径 `~/Downloads/command-line-tools/sdk/default/openharmony/native`，可用 `make NDK=...` 覆盖 |
 | Rust | 1.99+，需要 `aarch64-unknown-linux-ohos` target |
-| Node / npm | 20+；`mink-server` 的 `build.rs` 会跑 `npm run build` |
+| Node / npm | `apps/web/package.json` 的 `engines` 要求 `node >= 22.22.2`；`mink-server` 的 `build.rs` 会跑 `npm run build` |
 | git-lfs | 原生库与 Python 运行时走 LFS |
 
 ## 一次性准备
@@ -65,7 +65,7 @@ Makefile 会注入交叉编译需要的环境：
 
 | 路径 | 说明 |
 |---|---|
-| `rust/target/aarch64-unknown-linux-ohos/release/libmink_mobile.so` | 桥接层，约 15 MB（`opt-level="s"` + `lto` + `strip`） |
+| `rust/target/aarch64-unknown-linux-ohos/release/libmink_mobile.so` | 桥接层，约 19 MB（`opt-level="s"` + `lto` + `strip`） |
 | `rust/target/aarch64-unknown-linux-ohos/release/libtypstcmd.so` → `libtypst.so` | `typst` 命令，约 30 MB（含 typst 编译器与 PDF/PNG 导出）；只 NEEDED `libc.so` |
 | `app/entry/libs/arm64-v8a/libpycli.so` | `python3` 命令的 C 垫片（`native/pycmd.c`），约 13 KB；NEEDED 只有 `libpython3.12.so` + `libc.so` |
 | `app/entry/libs/arm64-v8a/` | 随包原生库：解释器、IEC 命令 `.so`、Python 扩展（LFS） |
@@ -101,22 +101,25 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ```toml
 [dependencies]
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", features = ["web-api"] }
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["web-api", "mcp-http"] }
 
 [patch."https://github.com/fierceX/mink.git"]
 mink-core   = { path = "../../mink/crates/mink-core" }
 mink-server = { path = "../../mink/crates/mink-server" }
+mink-mcp    = { path = "../../mink/crates/mink-mcp" }
 ```
 
-- **CI / 他人构建**：靠 `tag = "v0.11.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
+- **CI / 他人构建**：靠 `tag = "v0.12.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
 - **本地开发**：`[patch]` 指回同级目录的 `mink`，改 mink 立即生效；`rev` 只用于锁定。
 
-升级 mink 后要同步两处：`rev` 改成新提交，并确认 `[patch]` 路径仍指向正确的 checkout。
+升级 mink 后要同步三处：`Cargo.toml` 的 `tag`、重新生成的 `Cargo.lock`，以及确认 `[patch]` 路径仍指向正确的 checkout。
+
+`tag` 名要核对远端实际有的引用：mink 的发版脚本按 `v{version}` 打 tag，但 `v0.12.0` 目前只以 `mink-core-v0.12.0` 的形式推上去过，`refs/tags/v0.12.0` 还不存在。本地因为 `[patch]` 把整个依赖换成路径才编得动；没有 patch 的环境会解析失败。
 
 ## CI
 
-仓库目前**没有远端，也没有 CI**。`rev` 指向的提交必须先在 mink 仓库推送，否则从 Git 拉取会失败。
+仓库目前**没有远端，也没有 CI**。`tag` / `rev` 指向的引用必须先在 mink 仓库推送，否则从 Git 拉取会失败。
 
 ## 验证清单
 

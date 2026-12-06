@@ -116,7 +116,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 依赖与资产
 
-- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.11.0"`，本地开发用 `[patch]` 指回同级目录。
+- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.12.0"`，本地开发用 `[patch]` 指回同级目录。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **不随包提供 `.minkrc`**：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`，不会在工作区生成 `.minkrc`。
 
@@ -130,7 +130,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 217 MB。
 - 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
-- 仓库尚未配置 CI；`tag = "v0.11.0"` 依赖 mink 仓库的 tag 已推送。
+- 仓库尚未配置 CI；`tag = "v0.12.0"` 依赖 mink 仓库先推 `v0.12.0`（目前远端只有 `mink-core-v0.12.0`）。
 
 ## 文档
 

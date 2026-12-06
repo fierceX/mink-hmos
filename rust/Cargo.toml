@@ -14,10 +14,14 @@ crate-type = ["cdylib"]
 [dependencies]
 # `mink-server` 不在 crates.io，`mink-core` 的移动端接入面（ShellBackend /
 # PythonBackend / drive_bootstrap）也还没发版，所以两个都从仓库取源码。
-# 固定到 mink v0.11.0 这个已发布 tag；本地开发用下方 `[patch]` 覆盖成路径
-# 依赖，改 mink 立即生效。
-mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.11.0", default-features = false, features = ["web-api", "mcp-http"] }
+# 固定到 mink v0.12.0 tag；本地开发用下方 `[patch]` 覆盖成路径依赖，
+# 改 mink 立即生效。
+#
+# 注意：截至 2026-12-06 远端只有 `mink-core-v0.12.0`，`refs/tags/v0.12.0`
+# 还没建。当前能编是因为 `[patch]` 把它整个替换成路径依赖；在没有 patch 的
+# 环境（CI、他人克隆）里要先推 `v0.12.0`，否则解析不到这个 tag。
+mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["web-api", "mcp-http"] }
 
 axum = "0.8"
 ctor = "0.2"

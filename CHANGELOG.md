@@ -39,6 +39,14 @@
 - 修 `typst-cmd` 的构建门禁（上个提交遗留）：测试里的 `png_path` 随
   `page_path` 改名漏改导致 `E0425`，`content.repr().to_string()` 触发
   `to_string_in_format_args`，两处 fmt。顺带补上 svg 扩展名的断言。
+- 依赖从 mink `v0.11.0` 升到 `v0.12.0`。mink 这一轮的发版收紧了投影单调性、
+  把 `ContextProjectionSink` 改成经 `AgentOptions` 注入、给轨迹导出加了 CSP 与
+  DFS 环路防护、让 `read_turns` 对无 `turns.jsonl` 的老会话从 `conversation.jsonl`
+  回填历史——全落在这台设备上跑的代码里。桥接层无改动即可编译：
+  `cargo check --all-targets` 与 `cargo check --locked` 均通过（后一条在升版本
+  前是失败的：`Cargo.toml` 写 `v0.11.0` 而 `[patch]` 已指向 0.12.0 源码，lock
+  与 manifest 对不上）。`refs/tags/v0.12.0` 远端还没建（只有 `mink-core-v0.12.0`），
+  本地靠 `[patch]` 指向同级目录才能解析，接 CI 前要先推该 tag。
 
 typst 命令补齐标准 CLI 能力。
 
