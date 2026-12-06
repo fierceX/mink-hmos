@@ -337,7 +337,9 @@ impl CompileArgs {
                         "make" => DepsFormat::Make,
                         "json" => DepsFormat::Json,
                         other => {
-                            return Err(format!("`--deps-format` expects make or json, got `{other}`"));
+                            return Err(format!(
+                                "`--deps-format` expects make or json, got `{other}`"
+                            ));
                         }
                     };
                 }
@@ -348,9 +350,7 @@ impl CompileArgs {
                             parsed.inputs.push((key.to_string(), value.to_string()));
                         }
                         _ => {
-                            return Err(format!(
-                                "`--input` expects key=value, got `{value}`"
-                            ));
+                            return Err(format!("`--input` expects key=value, got `{value}`"));
                         }
                     }
                 }
@@ -487,8 +487,12 @@ fn compile(args: &[String]) -> i32 {
         );
     }
 
-    let world =
-        TypstWorld::new(root, Source::new(main_id, text), fonts, build_inputs(&parsed.inputs));
+    let world = TypstWorld::new(
+        root,
+        Source::new(main_id, text),
+        fonts,
+        build_inputs(&parsed.inputs),
+    );
 
     let started = Instant::now();
     let compiled = typst::compile::<PagedDocument>(&world);
@@ -505,7 +509,10 @@ fn compile(args: &[String]) -> i32 {
         }
     };
     let compile_ms = started.elapsed().as_millis();
-    println!("compiled {} page(s) in {compile_ms} ms", document.pages().len());
+    println!(
+        "compiled {} page(s) in {compile_ms} ms",
+        document.pages().len()
+    );
     let export_started = Instant::now();
 
     let code = match parsed.format {
@@ -541,8 +548,14 @@ fn write_deps(world: &TypstWorld, args: &CompileArgs, path: &Path) -> std::io::R
             format!("[{}]\n", items.join(", "))
         }
         DepsFormat::Make => {
-            let target = args.output.clone().unwrap_or_else(|| args.input.with_extension("pdf"));
-            let deps: Vec<String> = files.iter().map(|file| file.display().to_string()).collect();
+            let target = args
+                .output
+                .clone()
+                .unwrap_or_else(|| args.input.with_extension("pdf"));
+            let deps: Vec<String> = files
+                .iter()
+                .map(|file| file.display().to_string())
+                .collect();
             format!("{}: {}\n", target.display(), deps.join(" "))
         }
     };
@@ -556,7 +569,10 @@ fn write_deps(world: &TypstWorld, args: &CompileArgs, path: &Path) -> std::io::R
 fn build_inputs(pairs: &[(String, String)]) -> Dict {
     let mut dict = Dict::new();
     for (key, value) in pairs {
-        dict.insert(Str::from(key.as_str()), Value::Str(Str::from(value.as_str())));
+        dict.insert(
+            Str::from(key.as_str()),
+            Value::Str(Str::from(value.as_str())),
+        );
     }
     dict
 }
@@ -765,7 +781,11 @@ fn render_page(
             let svg = typst_svg::svg(page, &typst_svg::SvgOptions::default());
             std::fs::write(&output, svg.as_bytes())
                 .map_err(|error| format!("cannot write `{}`: {error}", output.display()))?;
-            Ok(format!("wrote {} ({})", output.display(), human_size(svg.len())))
+            Ok(format!(
+                "wrote {} ({})",
+                output.display(),
+                human_size(svg.len())
+            ))
         }
     }
 }
@@ -785,10 +805,7 @@ fn export_html(world: &TypstWorld, args: &CompileArgs) -> i32 {
             return EXIT_ERROR;
         }
     };
-    let html = match typst_html::html(
-        &document,
-        &typst_html::HtmlOptions { pretty: true },
-    ) {
+    let html = match typst_html::html(&document, &typst_html::HtmlOptions { pretty: true }) {
         Ok(html) => html,
         Err(errors) => {
             for error in &errors {
@@ -838,7 +855,6 @@ fn page_path(args: &CompileArgs, page: usize, total: usize, extension: &str) -> 
         .unwrap_or_else(|| extension.to_string());
     base.with_file_name(format!("{stem}-{page}.{ext}"))
 }
-
 
 // ---------------------------------------------------------------------------
 // query
@@ -901,10 +917,11 @@ fn query(args: &[String]) -> i32 {
 
     // `<intro>` → Label；其它形态明确报不支持。
     let name = selector_text.trim();
-    let Some(label_name) = name.strip_prefix('<').and_then(|rest| rest.strip_suffix('>')) else {
-        eprintln!(
-            "typst: only label selectors like `<intro>` are supported, got `{name}`"
-        );
+    let Some(label_name) = name
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+    else {
+        eprintln!("typst: only label selectors like `<intro>` are supported, got `{name}`");
         return EXIT_USAGE;
     };
     let Some(label) = Label::new(typst_utils::PicoStr::intern(label_name)) else {
@@ -963,7 +980,7 @@ fn query(args: &[String]) -> i32 {
     let matches = document.introspector().query(&selector);
     println!("{} match(es)", matches.len());
     for content in matches.iter() {
-        println!("{}", content.repr().to_string());
+        println!("{}", content.repr());
     }
     EXIT_OK
 }
@@ -1193,7 +1210,7 @@ mod tests {
     }
 
     #[test]
-    fn png_paths_do_not_overwrite_pages() {
+    fn page_paths_do_not_overwrite_pages() {
         let args = CompileArgs {
             input: PathBuf::from("doc.typ"),
             output: None,
@@ -1210,14 +1227,20 @@ mod tests {
             timings: false,
             diagnostics: Diagnostics::Short,
         };
-        assert_eq!(png_path(&args, 1, 1), PathBuf::from("doc.png"));
-        assert_eq!(png_path(&args, 2, 3), PathBuf::from("doc-2.png"));
+        assert_eq!(page_path(&args, 1, 1, "png"), PathBuf::from("doc.png"));
+        assert_eq!(page_path(&args, 2, 3, "png"), PathBuf::from("doc-2.png"));
+        // 同一份逻辑现在带扩展名参数：SVG 导出走的是同一个函数。
+        assert_eq!(page_path(&args, 1, 1, "svg"), PathBuf::from("doc.svg"));
+        assert_eq!(page_path(&args, 2, 3, "svg"), PathBuf::from("doc-2.svg"));
 
         let placeholder = CompileArgs {
             output: Some(PathBuf::from("out/p-{p}.png")),
             ..args
         };
-        assert_eq!(png_path(&placeholder, 4, 9), PathBuf::from("out/p-4.png"));
+        assert_eq!(
+            page_path(&placeholder, 4, 9, "png"),
+            PathBuf::from("out/p-4.png")
+        );
     }
 
     #[test]
