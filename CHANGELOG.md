@@ -2,6 +2,44 @@
 
 ## 未发布
 
+适配 mink 新版 server / web（上下文投影、轨迹视图、文件工作台）。
+
+- 手机端启用模型触发的上下文投影：`MINK_ENABLED_TOOLS` 加入 `SelectProjection`，
+  并用 `MINK_CONTEXT_STRATEGY=fork_curator` 钉住策略。环境变量在 `mink-server`
+  的 `apply_env_overrides` 里晚于 user + project 合并，所以**工作区级 `.minkrc`
+  的 `[context] strategy` 在手机端被覆盖**——这是必要的：白名单显式选了
+  `SelectProjection` 而策略不是 `fork_curator` 时，`mink-core` 的 surface 解析
+  会 `bail!`，会话创建直接失败（`tools/surface.rs`）。curator 是进程内
+  `SubAgentExecutor`，只用 `Read`/`Grep` 读 `session://current*`，不需要 execve。
+- 补上 idle reaper：30s 一次，按 `idle_close_secs`（1800s）关空闲会话，并清扫
+  被 turn 超时强制 `Closed` 的 runtime（否则它们永远留在 `active` 表里，占内存、
+  `GET /api/sessions/{id}` 一直报 open）。每 tick 重取当前 `Registry`——
+  `restart_server` 会整体替换它，spawn 时捕获的 `Arc` 会变成孤儿。
+- `start_server` 补 `CompressionLayer`（gzip/brotli），与 `mink-server` 一致；
+  tower-http 的默认 predicate 已排除 SSE（实测 `text/event-stream` 无
+  `content-encoding`，不会被压缩缓冲拖慢每一帧）。
+- 外链与下载可用（`docs/web-external-links-and-downloads.md` 已落地）：
+  `minkNative.openUrl(url)` 用 `Want` 拉起系统浏览器（只收 http/https）；
+  `minkNative.canDownload()` 报告下载委托是否就绪，web 侧据此门控轨迹的
+  「导出 HTML」；委托用 `WebDownloadDelegate` + `onBeforeDownload` 落到
+  `<filesDir>/downloads`，文件名取 `Content-Disposition`（去掉路径分量）。
+  **导出必须有可见结果**：文件在应用沙箱里，用户从系统文件管理器找不到它——
+  只写文件不报信，从使用者角度就是“点了没反应”。所以完成时先 toast「已导出：…」，
+  再经 `revealExport()` 交给系统打开（html 由浏览器渲染，浏览器自带保存）；
+  没人承接时退回分享面板；失败也 toast 并带错误码。
+- web 侧（mink 仓库 `apps/web`）接入同一个桥：外链只走 `data/native.ts` 的
+  `openExternalUrl`（先试宿主，拒绝才 `window.open`），并由 **`App.tsx` 的
+  `MarkdownDelegateProvider` 统一供给** —— 之前只在 `Conversation` 里包了一层，
+  详情面板（文件预览 / 计划 / 子代理输出）不在那棵子树下，那里的外链在鸿蒙上
+  依旧是裸 `target="_blank"`，点了没反应。`WebBlock.tsx` 的 `SafeLink` 复用同一
+  delegate；轨迹「导出 HTML」改成能力门控，**原生宿主下用 `download` 而不是
+  `target="_blank"`**（裸的同 frame 导航在 404 时会把整个应用换成 JSON 错误页，
+  实测确认；`download` 只变成一次失败的下载）。`canDownload()` 在
+  `aboutToAppear` / `aboutToDisappear` 里复位，页面实例重建时不会假阳性。
+- 修 `typst-cmd` 的构建门禁（上个提交遗留）：测试里的 `png_path` 随
+  `page_path` 改名漏改导致 `E0425`，`content.repr().to_string()` 触发
+  `to_string_in_format_args`，两处 fmt。顺带补上 svg 扩展名的断言。
+
 typst 命令补齐标准 CLI 能力。
 
 - 新增输出格式：`-f svg`（逐页 XML，agent 可直接 `Read` 检查排版，不必先光栅化）

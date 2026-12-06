@@ -2129,6 +2129,7 @@ dependencies = [
  "napi-derive",
  "serde_json",
  "tokio",
+ "tower-http",
 ]
 
 [[package]]
@@ -2147,6 +2148,7 @@ dependencies = [
  "mink-core",
  "mink-goal",
  "mink-mcp",
+ "mink-trace",
  "serde",
  "serde_json",
  "tempfile",
@@ -2154,6 +2156,18 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.23.10+spec-1.0.0",
  "tower-http",
+]
+
+[[package]]
+name = "mink-trace"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mink-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
 ]
 
 [[package]]

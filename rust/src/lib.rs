@@ -83,6 +83,15 @@ fn registry() -> Result<Arc<Registry>> {
         .ok_or_else(|| Error::from_reason("mink runtime not initialised: call init() first"))
 }
 
+/// 取当前 Registry；`restart_server` 会整体替换它，所以后台清扫任务每 tick
+/// 都要重取，不能在 spawn 时捕获一份。单独一个名字：`init()` 里那个局部
+/// `registry` 绑定会遮住同名的 `registry()` 函数。
+fn current_registry() -> Option<Arc<Registry>> {
+    REGISTRY
+        .get()
+        .map(|cell| cell.lock().expect("registry lock").clone())
+}
+
 /// 宿主启动时调用一次：`home` 是应用私有目录，会话落在
 /// `<home>/.mink/projects/<project_key>/<session_id>`。
 ///
@@ -150,6 +159,10 @@ pub fn init(
             "PlanConfirm",
             "PlanClear",
             "SubAgent",
+            // 模型触发的上下文投影。curator 是进程内的 `SubAgentExecutor`，
+            // 只用 `Read`/`Grep` 读 `session://current*`，不需要 execve，
+            // 设备上本来就能跑。
+            "SelectProjection",
         ];
         if stdlib_zip.is_some() && has_iec {
             // `Python` 与 `RunCode` 都是 shell 里的 `python3`（IEC 命令 `.so`）
@@ -174,6 +187,17 @@ pub fn init(
             tools.push("Bash");
         }
         std::env::set_var("MINK_ENABLED_TOOLS", tools.join(","));
+        // `SelectProjection` 只在 `context_strategy = fork_curator` 下可用：
+        // 白名单里显式选了它而策略不是 `fork_curator` 时，`mink-core` 的
+        // surface 解析会直接 `bail!`，会话创建失败（`tools/surface.rs`）。
+        // 环境变量在 `mink-server` 的 `apply_env_overrides` 里优先级最高
+        // （user + project 合并之后才应用），所以钉住它就同时盖掉了
+        // 工作区级 `.minkrc` 的 `strategy`，手机端策略恒为 `fork_curator`。
+        //
+        // ScopedChild（ephemeral 子会话）不受影响：它的白名单被
+        // `opts.allowed_tools` 整体替换，不是这份宿主白名单；唯一调用方
+        // （goal review）也不含 `SelectProjection`。
+        std::env::set_var("MINK_CONTEXT_STRATEGY", "fork_curator");
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -252,6 +276,35 @@ pub fn init(
             }
         });
     }
+    // 空闲/已关闭会话清扫，与 `mink-server` 的 idle reaper 同构。turn 超时
+    // 被强制 `Closed` 的 runtime 否则永远留在 `active` 表里：占内存，
+    // `GET /api/sessions/{id}` 也一直报 open。
+    //
+    // 每 tick 重新取当前 `REGISTRY`：`restart_server` 会整体替换它，
+    // spawn 时捕获的 `Arc` 会变成再也没人用的孤儿。单独开一个块，避免上面
+    // MCP 那个局部 `registry` 绑定遮住 `registry()` 函数。
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(REAP_INTERVAL);
+            loop {
+                interval.tick().await;
+                // 锁在语句结束时就释放，不跨 await。
+                let Some(registry) = current_registry() else {
+                    continue;
+                };
+                for (id, project) in registry.idle_session_ids(IDLE_CLOSE) {
+                    if let Err(error) = registry.close(&id, Some(&project)).await {
+                        eprintln!("[mink-mobile] idle close {id} failed: {error:#}");
+                    }
+                }
+                for (id, project) in registry.closed_session_ids() {
+                    if let Err(error) = registry.close(&id, Some(&project)).await {
+                        eprintln!("[mink-mobile] closed-session reap {id} failed: {error:#}");
+                    }
+                }
+            }
+        });
+    }
     Ok(())
 }
 
@@ -289,6 +342,11 @@ fn default_workspace(home: &Path) -> PathBuf {
 /// 首选固定端口：端口一变 origin 就变，ArkWeb 的 HTTP/代码缓存与前端
 /// `localStorage`（草稿、主题）会一起作废。被占用时退回内核分配。
 const PREFERRED_PORT: u16 = 18765;
+
+/// 空闲会话自动关闭阈值：与 `mink-server` 的 `idle_close_secs` 默认值一致。
+const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(1800);
+/// 清扫周期：与 `mink-server` 的 idle reaper 一致。
+const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 绑定固定端口，失败时短暂重试（重启时旧监听可能还没释放）。
 fn bind_preferred(port: u16, attempts: u32) -> Option<std::net::TcpListener> {
@@ -447,7 +505,10 @@ pub fn start_server() -> Result<u32> {
         mink_server::api::api_routes(state)
             .fallback_service(mink_server::web_assets::embedded_serve.into_service()),
         guard,
-    );
+    )
+    // REST JSON、历史分页与嵌入的 5 MB 前端包在链路上压缩。tower-http 的默认
+    // predicate 已经把 SSE 排除在外——压缩缓冲会给每一帧加延迟。
+    .layer(tower_http::compression::CompressionLayer::new());
 
     let runtime = rt()?;
     let requested = PORT.load(std::sync::atomic::Ordering::SeqCst);

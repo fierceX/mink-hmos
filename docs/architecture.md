@@ -126,7 +126,16 @@ typst compile 报告.typ -o 报告.pdf
 window.minkNative?.getWorkspaceRoot?.()   // 当前工作区根（绝对路径）
 window.minkNative?.openWorkspaceRoot?.()  // 打开原生设置页
 window.minkNative?.openWorkspaceFiles?.() // 打开原生目录树
+window.minkNative?.openFile?.(path)       // 系统预览沙箱内文件
+window.minkNative?.shareFile?.(path)      // 分享沙箱内文件
+window.minkNative?.openUrl?.(href)        // 外链交给系统浏览器（只收 http/https）
+window.minkNative?.canDownload?.()        // 下载委托是否就绪（门控轨迹「导出 HTML」）
+window.minkNative?.setThemeMode?.(dark)   // 主题同步给原生页面
+window.minkNative?.closeApp?.()           // Web 没有可处理的返回时退出应用
 ```
+
+ArkWeb 没开 `onWindowNew`、也没有默认下载承接者，所以 `target="_blank"` 与
+`Content-Disposition: attachment` 都会被静默吞掉——外链与下载必须由这两项桥接显式接住。
 
 桌面浏览器没有这个对象，所以**同一份 web 资产不需要为平台分叉**。
 
@@ -139,6 +148,7 @@ window.minkNative?.openWorkspaceFiles?.() // 打开原生目录树
 | `<filesDir>/workspace` | 默认工作区 |
 | `<filesDir>/python-runtime/` | 解压后的标准库、三方包与 C 扩展；`fonts/` 是 typst 与 matplotlib 共用的字体 |
 | `<filesDir>/.mink/` | 会话元数据、图片缓存、artifacts；`AGENTS.md` 是全局指令（首次启动播种） |
+| `<filesDir>/downloads/` | Web 触发的下载（轨迹 HTML），文件名取 `Content-Disposition`；不在受保护前缀里，可分享/删除。下载完成即交给系统打开，不靠用户来这里找 |
 
 会话层在 `<filesDir>` 下的项目目录里保存 `conversation.jsonl`、`todos.json` 等，与桌面版同一套结构。
 
@@ -147,6 +157,9 @@ window.minkNative?.openWorkspaceFiles?.() // 打开原生目录树
 - `onBackground`：**只有 `mink.hasRunningSessions()` 为真时**才申请 `DATA_TRANSFER` 长时任务；否则主动释放。空转保活费电，也会被系统判为滥用。
 - `onForeground`：立即停止长时任务。
 - `onBackPress`：有 WebView 历史时回退并消费事件，否则交回系统。
+- 会话清扫：`init()` 起的后台 task 每 30s 按 `idle_close_secs`（1800s）关空闲会话，
+  并清扫被 turn 超时强制 `Closed` 的 runtime（与 `mink-server` 的 idle reaper 同构）。
+  `idle_close_secs` 不读配置：宿主启动时不经过 `ServerConfig`，这里用与它相同的默认值。
 
 ## 配置分层与设置页
 

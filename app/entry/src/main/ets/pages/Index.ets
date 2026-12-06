@@ -1,5 +1,6 @@
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { common, ConfigurationConstant, Want } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
+import { promptAction } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import mink from 'libmink_mobile.so';
 import { IecRuntime } from '../service/IecRuntime';
@@ -8,7 +9,7 @@ import { BusinessError, zlib } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import router from '@ohos.router';
 import { appSettingsPath, loadAppSettings } from './AppSettings';
-import { openWithSystem, sandboxPath, sharePath } from '../utils/fileActions';
+import { openWithSystem, revealExport, sandboxPath, sharePath } from '../utils/fileActions';
 
 /**
  * 暴露给 Web 的原生能力。
@@ -96,6 +97,59 @@ class MinkBridge {
       console.info(`[mink-app] open files failed: ${err.message}`);
     });
   }
+
+  /**
+   * 把外链交给系统浏览器。
+   *
+   * ArkWeb 没开 `onWindowNew`，`target="_blank"` / `window.open` 会被静默吞掉，
+   * 所以会话里的外链必须由宿主拉起。只收 `http` / `https`：其余（`file:`、
+   * `javascript:`、`data:` …）一律返回 false，web 侧据此回退到 `window.open`。
+   */
+  openUrl(url: string): boolean {
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      console.info(`[mink-app] openUrl rejected: ${url}`);
+      return false;
+    }
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      uri: trimmed,
+    };
+    try {
+      (getContext(this) as common.UIAbilityContext).startAbility(want).catch(
+        (error: BusinessError) => {
+          console.info(`[mink-app] openUrl failed: ${error.message}`);
+        },
+      );
+      return true;
+    } catch (e) {
+      console.info(`[mink-app] openUrl threw: ${(e as BusinessError).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * 宿主能不能接住下载（轨迹的「导出 HTML」）。
+   *
+   * web 侧用它做能力门控：没有下载委托时 ArkWeb 会把点击静默吞掉，按钮不该
+   * 出现。`Index` 注册成功后才置位。
+   */
+  canDownload(): boolean {
+    return downloadDelegateReady;
+  }
+}
+
+/** 下载委托是否已注册；`MinkBridge.canDownload` 据此回答。 */
+let downloadDelegateReady = false;
+
+/**
+ * `Content-Disposition` 给的文件名不能带路径：只留最后一段并去掉控制字符，
+ * 免得一个构造出来的文件名把下载写到 `downloads/` 之外。
+ */
+function safeDownloadName(suggested: string): string {
+  const base = suggested.split(/[\\/]/).pop() ?? '';
+  const cleaned = base.replace(/[\u0000-\u001f]/g, '').trim();
+  return cleaned === '' || cleaned === '.' || cleaned === '..' ? 'download' : cleaned;
 }
 
 const NATIVE_BRIDGE = new MinkBridge();
@@ -114,8 +168,79 @@ struct Index {
   /** 运行时准备只做一次（首屏绘制完成后开始）。 */
   private runtimesPrepared: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
+  /** 下载委托：`Content-Disposition: attachment` 的响应（轨迹 HTML）由它承接。 */
+  private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
+  private downloadDelegateInstalled: boolean = false;
+  /** 已开始的下载：guid → 目标绝对路径。完成时用它打开导出文件。 */
+  private downloadTargets: Map<string, string> = new Map();
+
+  /**
+   * 注册下载委托。
+   *
+   * 没有委托时 ArkWeb 会把下载点击静默吞掉，所以轨迹的「导出 HTML」在原生
+   * 宿主里一直是隐藏的。落到 `<filesDir>/downloads`（不在受保护前缀里），
+   * 用户可以从原生文件管理器再分享出去。
+   *
+   * `setDownloadDelegate` 要求 controller 已经绑定到 Web 组件，所以只能在
+   * 页面加载之后调；重复注册无意义，只装一次。
+   */
+  private installDownloadDelegate(): void {
+    if (this.downloadDelegateInstalled) {
+      return;
+    }
+    try {
+      this.downloadDelegate.onBeforeDownload((item: webview.WebDownloadItem) => {
+        const dir = `${getContext(this).filesDir}/downloads`;
+        try {
+          if (!fileIo.accessSync(dir)) {
+            fileIo.mkdirSync(dir, true);
+          }
+        } catch (e) {
+          console.info(`[mink-app] download dir failed: ${(e as BusinessError).message}`);
+          item.cancel();
+          return;
+        }
+        const target = `${dir}/${safeDownloadName(item.getSuggestedFileName())}`;
+        console.info(`[mink-app] download → ${target}`);
+        this.downloadTargets.set(item.getGuid(), target);
+        item.start(target);
+      });
+      // 下载**必须**有可见结果：文件落在应用沙箱，用户从文件管理器找不到它。
+      // 所以完成后直接交给系统打开（通常是浏览器渲染这份自包含报告），
+      // 并先给一条 toast 确认——否则就是“点了没反应”。
+      this.downloadDelegate.onDownloadFinish((item: webview.WebDownloadItem) => {
+        const target = this.downloadTargets.get(item.getGuid());
+        this.downloadTargets.delete(item.getGuid());
+        console.info(`[mink-app] download done: ${item.getSuggestedFileName()}`);
+        if (target === undefined) {
+          return;
+        }
+        promptAction.showToast({ message: `已导出：${safeDownloadName(item.getSuggestedFileName())}` });
+        revealExport(getContext(this) as common.UIAbilityContext, target);
+      });
+      this.downloadDelegate.onDownloadFailed((item: webview.WebDownloadItem) => {
+        this.downloadTargets.delete(item.getGuid());
+        console.info(
+          `[mink-app] download failed: ${item.getSuggestedFileName()} code=${item.getLastErrorCode()}`,
+        );
+        promptAction.showToast({
+          message: `导出失败（${item.getLastErrorCode()}）`,
+          duration: 3000,
+        });
+      });
+      this.controller.setDownloadDelegate(this.downloadDelegate);
+      this.downloadDelegateInstalled = true;
+      downloadDelegateReady = true;
+    } catch (e) {
+      console.info(`[mink-app] download delegate failed: ${(e as BusinessError).message}`);
+    }
+  }
 
   aboutToAppear(): void {
+    // 页面实例重建时 controller 是新的，委托还没装：先把能力位归零，
+    // 否则 `canDownload()` 会误报 true（按钮可见、点了没反应），
+    // 直到新的 `onPageEnd` 重新注册。
+    downloadDelegateReady = false;
     // 首帧就要按真实尺寸排版：从 display 同步取屏幕宽度（vp ≈ CSS px），
     // 交给 `javaScriptOnDocumentStart` 在页面脚本之前注入。`window.innerWidth`
     // 在某些时机是 0 或旧值，会让手机上先按宽屏画一帧侧栏再收回（闪一下）。
@@ -384,6 +509,11 @@ struct Index {
     ]);
   }
 
+  /** 页面实例销毁：模块级能力位不随实例消亡，离开时一并复位。 */
+  aboutToDisappear(): void {
+    downloadDelegateReady = false;
+  }
+
   /**
    * 从原生页面返回：原生页面改过会话数据时通知 Web 重新拉列表。
    *
@@ -481,6 +611,8 @@ struct Index {
         Web({ src: this.url, controller: this.controller })
           .onPageEnd(() => {
             this.revealed = true;
+            // 下载委托要 controller 已绑定到 Web 组件才能装，所以放在这里。
+            this.installDownloadDelegate();
             // 重资产放到首屏之后：IEC / Python 的准备都在 JS 主线程上，
             // 放在 WebView 创建前后会直接拖慢首屏。
             // `onPageEnd` 仍早于首次内容绘制：再让出 800ms，等首屏稳定后
@@ -509,6 +641,7 @@ struct Index {
             methodList: [
               'getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles',
               'closeApp', 'setThemeMode', 'openFile', 'shareFile',
+              'openUrl', 'canDownload',
             ],
             controller: this.controller,
           })

@@ -74,3 +74,30 @@ export function sharePath(context: common.UIAbilityContext, path: string): boole
     return false;
   }
 }
+
+/**
+ * 打开导出的文件，没有应用承接时退回分享面板。
+ *
+ * 导出必须有**可见**结果：文件落在应用沙箱 `downloads/`，用户用文件管理器
+ * 找不到它。所以下载完成后直接把文件交给系统（html 通常由浏览器渲染）；
+ * `startAbility` 没人接时退到分享面板，至少能把它发出去。
+ *
+ * 这里等 promise 而不是像 `openWithSystem` 那样只报「已发起」：导出场景下
+ * “以为打开了实际什么都没发生”就是原来的 bug。
+ */
+export function revealExport(context: common.UIAbilityContext, path: string): void {
+  const want: Want = {
+    action: 'ohos.want.action.viewData',
+    uri: fileUri.getUriFromPath(path),
+    flags: 0x00000001, // FLAG_AUTH_READ_URI_PERMISSION
+  };
+  try {
+    context.startAbility(want).catch((error: BusinessError) => {
+      console.info(`[mink-app] export open failed: ${error.message}; falling back to share`);
+      sharePath(context, path);
+    });
+  } catch (error) {
+    console.info(`[mink-app] export open threw: ${(error as BusinessError).message}`);
+    sharePath(context, path);
+  }
+}
