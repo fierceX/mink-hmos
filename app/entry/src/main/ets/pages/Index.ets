@@ -595,14 +595,6 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.url !== '' && !this.revealed) {
-        // 首帧之前盖一层同色底：ArkWeb 的第一次光栅化可能只画出白底或半成品，
-        // 露出来就是"闪一下"。颜色与启动窗口一致，揭开时没有跳色。
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor($r('app.color.app_background'))
-      }
       if (this.url !== '') {
         // `Web` 的 `src` 只在创建时读取（状态变化不会触发导航），控制器也要
         // 等组件创建后才可用，所以只能等 url 就绪再创建（引擎本身已由
@@ -610,7 +602,6 @@ struct Index {
         // React 前端需要 localStorage / IndexedDB 才能持久化 UI 状态。
         Web({ src: this.url, controller: this.controller })
           .onPageEnd(() => {
-            this.revealed = true;
             // 下载委托要 controller 已绑定到 Web 组件才能装，所以放在这里。
             this.installDownloadDelegate();
             // 重资产放到首屏之后：IEC / Python 的准备都在 JS 主线程上，
@@ -625,6 +616,10 @@ struct Index {
             }
           })
           .onFirstContentfulPaint(() => {
+            // 必须等这个回调：首次绘制之前 WebView 的表面是空的（实测每轮
+            // `first-paint` 与 `first-contentful-paint` 同值，加一个真实底色
+            // 元素也不会提前；页面在画出内容前一个像素都不上屏），提前揭开
+            // 就是一块空白，深色模式下就是白闪。
             this.revealed = true;
           })
           // 在任何页面脚本之前注入窗口宽度（vp ≈ CSS px）：前端首帧就按真实
@@ -658,6 +653,15 @@ struct Index {
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
+      }
+      // 遮罩必须是 Stack 的**最后一个**子组件：Stack 里后声明的盖住先声明的，
+      // 放在 Web 之前它永远盖不住 Web（这层防白屏遮罩此前从未生效）。
+      // 也只由 `onFirstContentfulPaint` 揭开：`onPageEnd` 早于首次绘制。
+      if (this.url !== '' && !this.revealed) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.app_background'))
       }
     }
     .width('100%')
