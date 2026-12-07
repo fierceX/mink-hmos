@@ -244,10 +244,24 @@ export class IecRuntime {
     try {
       initIecResourceManager(context.resourceManager);
 
+      // 先把内嵌根证书铺到假根 `<sysroot>/usr/share/git-core/cacert.pem`。
+      // curl / git / python 的 CA 路径由 Rust 侧 `base_env()` 注入，同时指向
+      // 系统信任库与这个文件；这里只保证文件确实在（写入幂等）。
+      if (!installCaBundle()) {
+        hilog.warn(DOMAIN, TAG, 'CA bundle install failed; TLS will rely on the system store');
+      }
+      IecRuntime.reportTlsSources();
+
       // 能力字由 native 侧探（fork / exec / jit / path）。不 pin：探针就是为
       // "不同设备/不同渠道能力不同"设计的，pin 死一个值等于把设备差异藏起来。
       const caps = probeCaps();
       IecRuntime.forkCapable = caps.fork === 1;
+      // release 构建会把 info 级日志整个吞掉（见 docs/troubleshooting.md），
+      // 所以能力位必须再用 console.error 打一遍——否则 `fork=0` 这种会让整个
+      // 执行层失效的状态在设备上完全不可观测，只能去翻 IEC 自己的进程日志。
+      console.error('[mink-iec] caps packed=0x' + caps.packed.toString(16) +
+        ' fork=' + caps.fork.toString() + ' exec=' + caps.exec.toString() +
+        ' jit=' + caps.jit.toString() + ' path=' + caps.path.toString());
       hilog.info(DOMAIN, TAG,
         'caps packed=0x%{public}s chmod=%{public}d fork=%{public}d exec=%{public}d jit=%{public}d path=%{public}d',
         caps.packed.toString(16), caps.chmod, caps.fork, caps.exec, caps.jit, caps.path);
@@ -557,8 +571,8 @@ export class IecRuntime {
     if (IecRuntime.hasSo('libjqcmd.so')) {
       add('jq', 'libjqcmd.so', 'iec_jq_main');
     }
-    // curl 8.22.0 + 静态 OpenSSL/zlib：命令行下载。CA 走 IecShellService 注入的
-    // CURL_CA_BUNDLE / SSL_CERT_FILE。
+    // curl 8.22.0 + 静态 OpenSSL/zlib：命令行下载。CA 路径由 Rust 侧
+    // `base_env()` 注入（SSL_CERT_DIR + CURL_CA_BUNDLE），不在这里写。
     if (IecRuntime.hasSo('libcurlcmd.so')) {
       add('curl', 'libcurlcmd.so', 'iec_curl_main');
     }
@@ -914,29 +928,39 @@ export class IecRuntime {
     fileIo.rmdirSync(path);
   }
 
-  // 把 IEC 内置的 CA 证书铺到 <sysroot>/etc/ssl/certs，git/openssl 系工具就能
-  // 按标准路径找到 CA，不依赖 Python 是否已经解包、也不用每次手写 GIT_SSL_CAINFO。
-  // 每条命令都会问一次，所以成功结果缓存下来：installCaBundle() 每次都会重写
-  // 整份证书，放在这么热的路径上没有必要。
-  private static caPath: string = '';
+  // CA 信任链不在这里接线：curl / git / python 的证书路径由 Rust 侧
+  // `base_env()` 注入（系统信任库 + 随包 bundle 双来源），bundle 文件由
+  // `doEnsure()` 里的 `installCaBundle()` 保证存在。以前这里有一个
+  // `installShellCaBundle()` 想铺到 `<sysroot>/etc/ssl/certs/cacert.pem`，
+  // 但它**从未被调用过**，而且再存一份只会让两份 bundle 逐渐分叉。
 
-  static installShellCaBundle(): string {
-    if (IecRuntime.caPath !== '') {
-      return IecRuntime.caPath;
-    }
-    const dir: string = SYSROOT + '/etc/ssl/certs';
-    const dst: string = dir + '/cacert.pem';
+  /**
+   * 启动自检：信任链的两条来源是否真的可读。
+   *
+   * 信任库缺失在设备上是**静默**的——OpenSSL 找不到默认 CA 只是以空库继续，
+   * 错误拖到每次握手才报成 `(60) unable to get local issuer certificate`，
+   * 看起来像“证书不对”。所以每次启动把两条来源的实测值打出来（用
+   * `console.error`，release 构建也能看到），排查时不用先写一行 curl 去试。
+   * 失败只记日志，不阻断启动：`base_env()` 同时给了两条来源，一条没读到
+   * 另一条仍能工作。
+   */
+  private static reportTlsSources(): void {
+    const systemDir: string = '/system/etc/security/certificates';
+    const bundled: string = SYSROOT + '/usr/share/git-core/cacert.pem';
+    let systemCount: number = -1;
+    let bundledSize: number = -1;
     try {
-      ensureDir(dir);
-      if (!installCaBundle(dir)) {
-        return '';
-      }
-      IecRuntime.caPath = dst;
-      return dst;
+      systemCount = fileIo.listFileSync(systemDir).length;
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'ca bundle install failed: %{public}s', JSON.stringify(e));
-      return '';
+      systemCount = -1;
     }
+    try {
+      bundledSize = fileIo.statSync(bundled).size;
+    } catch (e) {
+      bundledSize = -1;
+    }
+    console.error('[mink-iec] tls sources: system=' + systemCount.toString() +
+      ' bundled=' + bundledSize.toString());
   }
 
   // bundle libs 里有没有这个 so。launcher 只在存在时写，避免"命令在、库不在"
@@ -1336,7 +1360,7 @@ export class IecRuntime {
     if (text.indexOf('cannot start') !== -1) {
       return '运行核无法启动命令：' + text + '\n' +
         'libmksh.so / libtoybox.so 应随 HAR 打进 libs/arm64-v8a/；' +
-        '若缺，按 docs/architecture/iec-runtime.md 重新构建。';
+        '若缺，按 docs/build.md 重新构建。';
     }
     return '命令启动失败: ' + text;
   }

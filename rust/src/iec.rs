@@ -337,10 +337,36 @@ fn base_env() -> Vec<String> {
     // PATH 必须是 fake root **内** 的路径：IEC 会把它重写到 fake root 下
     // （UnderFakeRoot）。写成宿主绝对路径会被二次加前缀，反而找不到
     // launcher。参考实现的默认值同样是 /usr/bin:/bin。
+    //
+    // TLS 信任链：curl / git / python 三套 OpenSSL 客户端在设备上原本
+    // **一个可用信任库都没有**——前两个把编译期默认路径定在了构建机
+    // （`/home/a1519/iec-build/build/openssl/ssl/cert.pem`），python 的
+    // `ssl.get_default_verify_paths()` 直接返回 `None None`；而 IEC 子进程的
+    // `/etc` 又被映射进假根，`/etc/security/certificates` 落到的是一份不存在的
+    // 目录。于是每次握手都在最后一步报 `(60) unable to get local issuer
+    // certificate`，看起来像“证书不对”，实际是“没告诉它去哪找”。
+    //
+    // 这里把三条绑定链路一次接上：
+    //   * SSL_CERT_DIR / GIT_SSL_CAPATH → 系统信任库。`/system` 不在假根映射
+    //     范围内，子进程能直接读到那 125 张哈希命名的 PEM；零复制、跟随系统更新。
+    //   * SSL_CERT_FILE / CURL_CA_BUNDLE / GIT_SSL_CAINFO → 随包 bundle。
+    //     内嵌根证书由 IEC 服务启动时铺到假根内 `/usr/share/git-core/cacert.pem`，
+    //     作为系统目录不可读时的兜底。
+    //
+    // 两套变量名都必须给：git 的 libcurl 带了编译期 CAINFO，**不认**
+    // SSL_CERT_FILE / SSL_CERT_DIR / CURL_CA_BUNDLE，只认自己的 GIT_SSL_CAINFO /
+    // GIT_SSL_CAPATH；python 只认 SSL_CERT_FILE / SSL_CERT_DIR。
+    let system_certs = "/system/etc/security/certificates";
+    let bundled = "/usr/share/git-core/cacert.pem";
     vec![
         "PATH=/bin:/usr/bin".to_string(),
         "HOME=/".to_string(),
         format!("IEC_JOB=mink-{}", std::process::id()),
+        format!("SSL_CERT_DIR={system_certs}"),
+        format!("GIT_SSL_CAPATH={system_certs}"),
+        format!("SSL_CERT_FILE={bundled}"),
+        format!("CURL_CA_BUNDLE={bundled}"),
+        format!("GIT_SSL_CAINFO={bundled}"),
     ]
 }
 
