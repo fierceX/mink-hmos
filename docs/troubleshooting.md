@@ -28,6 +28,8 @@
 | `Python` 工具报 `Permission denied` 写文件 | 脚本用了相对路径但 `open` 未命中工作区，或用了 `pathlib`（跟随宿主 cwd=`/`） | 用相对 `open`（已绑定工作区）或绝对路径；`pathlib` / C 扩展按进程 cwd，必须传绝对路径 |
 | `RunCode` 报 `command did not finish within the timeout` | 脚本超时，看门狗中断 | 缩短任务或提高 PTC 超时；脚本内的死循环会抛 `TimeoutError` |
 | `Bash` 返回 `IEC exec failed: command did not finish…` | 命令超过 `timeout_secs`；子进程已被 `SIGKILL` | 拆小任务或显式传更大的 `timeout_secs` |
+| `Bash` / `Python` **全部**报 `IEC exec failed: Exec format error (os error 8)`，自报耗时只有 2–33 ms，且 `Read`/`Grep` 正常 | IEC 进程启动时能力探针拿到 `fork=0`，退路 NCP 又被平台以 `16010004` 拒掉，于是每次 exec 都终止在 `spawn failed: no launch route (fork=0, ncp=1)`；服务端把这个拒绝编码成 errno 8，Rust 侧翻译成 `ENOEXEC` | **重启应用**即可（重新探针）。本状态每次启动都会用 `console.error` 打一行 `[mink-iec] caps packed=…`；取证用 `grep -m1 'capabilities (probe)' <filesDir>/logs/iec-*.log`，`fork=0` 就是它。详见 [复盘](./iec-enoexec-postmortem.md) |
+| `curl` / `git` / `python` 报 `(60) unable to get local issuer certificate (20)`，`http_code=000` | 三套 OpenSSL 客户端原本都没有可用信任库：curl/git 的编译期默认路径指向构建机（`/home/a1519/iec-build/…`），python 的 `ssl.get_default_verify_paths()` 返回 `None None`，而 IEC 子进程的 `/etc` 又映射进假根 | 已由 `rust/src/iec.rs` 的 `base_env()` 注入：`SSL_CERT_DIR` + `GIT_SSL_CAPATH` → 系统信任库 `/system/etc/security/certificates`，`SSL_CERT_FILE` + `CURL_CA_BUNDLE` + `GIT_SSL_CAINFO` → 随包 bundle `/usr/share/git-core/cacert.pem`。复发时按 [TLS 报告](./tls-trust-report.md) §8 的六条验收命令逐条查 |
 | 后台一会儿进程就没了 | 没有会话在跑时不会申请长时任务 | 长任务执行期间切后台；深度保活策略尚未实现 |
 | 通知栏一直显示"正在运行" | 回到前台未释放（旧版本） | 升级到按 `hasRunningSessions` 申请/释放的版本 |
 | 系统返回键直接退回桌面 | 原生页缺少 `onBackPress`，或只查 `accessBackward()` 未调用 `backward()` | 升级到含返回键处理的版本 |
