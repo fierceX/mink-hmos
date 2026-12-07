@@ -17,12 +17,10 @@ crate-type = ["cdylib"]
 # 固定到 mink v0.12.0 tag；本地开发用下方 `[patch]` 覆盖成路径依赖，
 # 改 mink 立即生效。
 #
-# 注意：截至 2026-12-06 远端只有 `mink-core-v0.12.0`，`refs/tags/v0.12.0`
-# 还没建。固定到实际存在的那个 tag；否则一旦 lock 需要重新解析（mink 内部
-# crate 升版本就会），cargo 会去远端找 `v0.12.0` 并直接失败。
-# `v0.12.0` 推上去之后可以改回它。
-mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "mink-core-v0.12.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "mink-core-v0.12.0", default-features = false, features = ["web-api", "mcp-http"] }
+# `v0.12.0` 已于 2026-12-07 正式发布（远端 tag = b44e04f），改用官方 tag 而不
+# 是当初那个临时存在的 `mink-core-v0.12.0`。
+mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["web-api", "mcp-http"] }
 
 axum = "0.8"
 ctor = "0.2"

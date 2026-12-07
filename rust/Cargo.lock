@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "mink-core"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2077,7 +2077,6 @@ dependencies = [
  "time",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
- "unicode-normalization",
  "windows-sys 0.61.2",
  "xxhash-rust",
 ]
@@ -2141,7 +2140,6 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum",
- "fs2",
  "futures",
  "http-body",
  "http-body-util",
