@@ -14,13 +14,13 @@ crate-type = ["cdylib"]
 [dependencies]
 # `mink-server` 不在 crates.io，`mink-core` 的移动端接入面（ShellBackend /
 # PythonBackend / drive_bootstrap）也还没发版，所以两个都从仓库取源码。
-# 固定到 mink v0.12.0 tag；本地开发用下方 `[patch]` 覆盖成路径依赖，
-# 改 mink 立即生效。
+# 固定到 mink v0.13.0 tag；本地联调时把下方 `[patch]` 取消注释即可
+# 改指同级目录的 mink 源码。
 #
-# `v0.12.0` 已于 2026-12-07 正式发布（远端 tag = b44e04f），改用官方 tag 而不
-# 是当初那个临时存在的 `mink-core-v0.12.0`。
-mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["web-api", "mcp-http"] }
+# v0.13.0 已正式发布（远端 tag 存在）。永远不要改回 `branch = "main"`：
+# 主干一动构建就挂。
+mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", default-features = false, features = ["web-api", "mcp-http"] }
 
 axum = "0.8"
 ctor = "0.2"
@@ -37,11 +37,14 @@ tower-http = { version = "0.6", features = ["compression-gzip", "compression-br"
 
 # 本地开发：把上面两个 Git 依赖改指到同级目录的 mink 源码。
 # 路径相对本文件：`mink-hmos/rust` → `../../mink`。
-# 提交前若不想带上本段，可移到 `.cargo/config.toml` 的 `[patch]`。
-[patch."https://github.com/fierceX/mink.git"]
-mink-core = { path = "../../mink/crates/mink-core" }
-mink-server = { path = "../../mink/crates/mink-server" }
-mink-mcp = { path = "../../mink/crates/mink-mcp" }
+#
+# 2026-12-09：**默认关闭**，改用 GitHub 上的 tag。本地 `../mink` 工作区可能
+# 处于半重构状态（未提交改动不一致）而编不过，那样会连带阻塞出包。
+# 需要本地联调 mink 源码时，把下面五行取消注释即可。
+#[patch."https://github.com/fierceX/mink.git"]
+#mink-core = { path = "../../mink/crates/mink-core" }
+#mink-server = { path = "../../mink/crates/mink-server" }
+#mink-mcp = { path = "../../mink/crates/mink-mcp" }
 
 # `typst` 命令是独立 crate（产出 libtypstcmd.so，随包成 libtypst.so）：它不依赖
 # mink，也不该跟着桥接层一起编。转成 workspace 只为共用一份 lock 与 release

@@ -10,19 +10,25 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 [architecture](./docs/architecture.md)，指标见 [performance](./docs/performance.md)，
 症状对照见 [troubleshooting](./docs/troubleshooting.md)，文件位置见 [README](./README.md)。
 
+**自建原生组件**（CPython / IEC / MuPDF / PyMuPDF / 第三方 Python 包）的踩坑清单、
+源码补丁和构建脚本统一在 [native-build/](./native-build/README.md)——改这些组件的
+编译方式前先读那里。
+
 ## 不变式
 
 下面每一条都对应代码里的注释；它们不是风格偏好，违反会直接让构建或会话失败。
 
 ### 依赖 mink
 
-- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，靠 `[patch."https://github.com/fierceX/mink.git"]`
-  换成 `../../mink` 的路径依赖才能编。
-- **`refs/tags/v0.12.0` 在远端还不存在**（只有 `mink-core-v0.12.0`）。没有 `[patch]` 的环境
-  会解析失败；接 CI 前必须补推该 tag。
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前固定 **v0.13.0**。
+- `[patch."https://github.com/fierceX/mink.git"]` 那段**默认注释掉**：出包走远端 tag。
+  要联调本地 mink 源码时再取消注释，改指 `../../mink`。
 - 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败
   （lock 与 manifest 对不上是这个仓库踩过的坑）。
 - 不要改回 `branch = "main"`：主干一动构建就挂。
+- 远端 checkout 里没有 `apps/web/node_modules`，而 `mink-server/build.rs` 会跑
+  `npm run build`。首次换 tag 后先软链一份：
+  `ln -s <mink>/apps/web/node_modules ~/.cargo/git/checkouts/mink-*/<rev>/apps/web/node_modules`。
 
 ### `init()` 注入的环境变量
 
@@ -141,10 +147,10 @@ make test                     # fmt + clippy(mink-mobile) + clippy(typst-cmd) + 
 | 端口 | 首选固定 `18765`；端口一变 origin 就变，ArkWeb 缓存与 `localStorage` 一起作废 |
 | `aa start` 报 `10106102` | 设备锁屏，developer mode 下不会自动解锁；`power-shell wakeup` + 手动解锁 |
 | hilog 采样数据离谱 | pid 会复用，必须用时间窗（`aa start` 之后）过滤 |
+> 原生组件编译、第三方包与补丁相关的坑统一记在 [native-build](./native-build/README.md)；构建、安装、资产边界见 [build](./docs/build.md)；运行时症状对照见 [troubleshooting](./docs/troubleshooting.md)。
 
 ## 未完成
 
 - 深度保活策略（当前只有 `DATA_TRANSFER` 长时任务，熄屏 30 秒验证存活）。
 - 设备冷启动未测（清页缓存需 root），当前只有进程冷启动数据。
 - 原生设置页与文件页的排版打磨。
-- `refs/tags/v0.12.0` 未推，非 `[patch]` 环境编不过。

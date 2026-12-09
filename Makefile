@@ -35,7 +35,10 @@ pycli:
 	$(NDK)/llvm/bin/aarch64-unknown-linux-ohos-clang -shared -fPIC -O2 \
 		--sysroot=$(NDK)/sysroot -o $(PYCLI) native/pycmd.c \
 		-L$(abspath $(LIBS)) -lpython3.12
-	@ls -lh $(PYCLI) | awk '{print "pycli:", $$5}'
+	@# IEC 按参考项目的命名约定加载 `libpycmd.so`（命令 `python3` 的实现），
+	@# 找不到就直接报 dlopen 失败。两个名字都放，免得只认其中一个。
+	@cp -f $(PYCLI) $(LIBS)/libpycmd.so
+	@ls -lh $(PYCLI) $(LIBS)/libpycmd.so | awk '{print "pycli:", $$9, $$5}'
 
 # `typst` 命令：IEC 里的一个命令 .so（不是可执行文件），入口是 `iec_typst_main`。
 # `--lib` 只链接 cdylib：默认会连桌面调试用的 bin 一起 LTO 链一遍，白白多花一分多钟。

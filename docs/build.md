@@ -75,20 +75,33 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ## 资产来源
 
-`app/entry/libs/arm64-v8a/` 与 `rawfile/*.zip` 是**一次性整理**的产物，不是脚本生成的：
+`app/entry/libs/arm64-v8a/` 与 `rawfile/*.zip` 是**已编好的二进制资产**（Git LFS 管理）。
+`make build` 只做 `sync`（三个 Rust `.so`）+ 打包，**不会重编它们**。
+要重编走 [native-build/scripts](../native-build/scripts)（配方与踩坑记录见
+[native-build](../native-build/README.md)），脚本会把产物直接写回这些目录。
 
 - IEC 执行核（`libiec_server.so`、`libncploader.so`、mksh/toybox/git/curl… 命令 `.so`）来自 bettersh 参考项目的预编译输出。
 - CPython（`libpython3.12.so` + 41 个标准库扩展 + numpy/pandas/scipy 等 C 扩展）与运行时 zip 由对应的 OHOS 交叉编译产物整理而来。
-- `fonts.zip`（思源黑体 Source Han Sans SC + DejaVu Sans Mono + 各自的许可证）来自上游 OFL 发布。
+- `fonts.zip`（13 个字体 + 许可证）分成两组：
+  - 中文/等宽：思源黑体 `Source Han Sans SC` + `DejaVu Sans Mono`（含粗体/斜体）
+  - typst 排版与数学：`Libertinus Serif`（默认正文）、`NewComputerModern`（公式内文本）、
+    `NewComputerModern Math`（**数学公式必需**，缺了 `$...$` 会退化成 fallback 字形）
+
+  后三个直接取自 cargo 缓存里的 `typst-assets-0.15.1/files/fonts/`——那是 typst 官方
+  内嵌的同一套字体，版本与 `rust/typst-cmd/Cargo.toml` 的 `typst = "=0.15.1"` 对齐。
   启动时解到 `<filesDir>/python-runtime/fonts/`，IEC 的 `typst` 命令与 Python 的
-  matplotlib/Pillow 共用同一份。
+  matplotlib/Pillow 共用同一份。matplotlib 自己不会扫这个目录，由 `sitecustomize.py`
+  的 `_FontSetupFinder` 在 `import matplotlib` 后登记（详见 native-build 的踩坑记录）。
+  **是否重解压不看版本号**：`Index.unpackStamp()` 是 `versionCode` + 三个归档字节数，
+  归档一变就失效；解压前还会先 `removeTree`，避开 `decompressFile` 的合并语义。
 - `libtypst.so` **不是** 这里整理的资产：它由 `rust/typst-cmd` 编译产出（`make typst`），
   升级 typst 只需改 `rust/typst-cmd/Cargo.toml` 的版本。
 - `libpycli.so` 也不是：源码是仓库里的 `native/pycmd.c`（`make pycli`）。
   参考项目自带的 `libpycmd.so` 是个连 `py-runner.sock` 的 socket 桩，本应用没那个
   runner，所以 `python3` 改走自己编的 `libpycli.so`。
 
-它们已通过 Git LFS 纳入版本控制，克隆即可用；但**重建成本很高**（重新交叉编译 CPython 与三方扩展）。后续计划是把构建链脚本化，届时可以退回"脚本重建 + 不入库"。
+它们已通过 Git LFS 纳入版本控制，克隆即可用。构建链已脚本化（`native-build/scripts`），
+但**重建成本很高**（MuPDF 体量、CPython 与三方扩展的交叉编译），所以资产仍然入库。
 
 ## 签名与权限
 
@@ -101,21 +114,27 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ```toml
 [dependencies]
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.12.0", default-features = false, features = ["web-api", "mcp-http"] }
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", default-features = false, features = ["web-api", "mcp-http"] }
 
-[patch."https://github.com/fierceX/mink.git"]
-mink-core   = { path = "../../mink/crates/mink-core" }
-mink-server = { path = "../../mink/crates/mink-server" }
-mink-mcp    = { path = "../../mink/crates/mink-mcp" }
+# 本地联调时取消注释；默认关闭，出包走远端 tag
+#[patch."https://github.com/fierceX/mink.git"]
+#mink-core   = { path = "../../mink/crates/mink-core" }
+#mink-server = { path = "../../mink/crates/mink-server" }
+#mink-mcp    = { path = "../../mink/crates/mink-mcp" }
 ```
 
-- **CI / 他人构建**：靠 `tag = "v0.12.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
-- **本地开发**：`[patch]` 指回同级目录的 `mink`，改 mink 立即生效；`rev` 只用于锁定。
+- **CI / 他人构建**：靠 `tag = "v0.13.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
+  首次换 tag 后要给 checkout 软链一份 `apps/web/node_modules`，否则
+  `mink-server/build.rs` 的 `npm run build` 会以 `vite: command not found` 失败。
+- **本地开发**：取消 `[patch]` 注释，指回同级目录的 `mink`，改 mink 立即生效。
 
-升级 mink 后要同步三处：`Cargo.toml` 的 `tag`、重新生成的 `Cargo.lock`，以及确认 `[patch]` 路径仍指向正确的 checkout。
+升级 mink 后要同步三处：`Cargo.toml` 的 `tag`、重新生成的 `Cargo.lock`、
+以及远端 checkout 的 `node_modules` 软链。
 
-`tag` 名要核对远端实际有的引用：mink 的发版脚本按 `v{version}` 打 tag，但 `v0.12.0` 目前只以 `mink-core-v0.12.0` 的形式推上去过，`refs/tags/v0.12.0` 还不存在。本地因为 `[patch]` 把整个依赖换成路径才编得动；没有 patch 的环境会解析失败。
+`tag` 名要核对远端实际有的引用（`git ls-remote --tags https://github.com/fierceX/mink.git`）：
+发版脚本按 `v{version}` 打 tag，历史上也出现过只推 `mink-core-v{version}` 的情况。
+`v0.13.0` 已确认存在（指向 `b8d3e2d`）。
 
 ## CI
 

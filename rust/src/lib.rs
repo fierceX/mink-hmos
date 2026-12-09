@@ -124,8 +124,10 @@ pub fn init(
             std::env::set_var("MINK_NATIVE_PYTHON_STDLIB", path);
             // 没有 PYTHONHOME 时 CPython 会按 argv[0] 找 prefix，找不到就往
             // stderr 打 "Could not find platform independent libraries"——
-            // 每次 `python3` 调用都会带上这两行噪声。指向运行时目录即可。
-            std::env::set_var("PYTHONHOME", PathBuf::from(&home).join("python-runtime"));
+            // 每次 `python3` 调用都会带上这两行噪声。
+            // 指向 `<filesDir>/python`：那里由宿主从 `python-stdlib.tar` 解出
+            // `lib/python3.12/`，与参考项目 `build_python.sh` 的布局一致。
+            std::env::set_var("PYTHONHOME", PathBuf::from(&home).join("python"));
         }
         // 用户级配置：`load_user_layer` 读 `$MINK_HOME/.minkrc`（或 `$HOME`）。
         // 不设的话每个新工作区都必须自带一份 `.minkrc`，否则连 api_key 都

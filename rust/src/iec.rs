@@ -358,7 +358,7 @@ fn base_env() -> Vec<String> {
     // GIT_SSL_CAPATH；python 只认 SSL_CERT_FILE / SSL_CERT_DIR。
     let system_certs = "/system/etc/security/certificates";
     let bundled = "/usr/share/git-core/cacert.pem";
-    vec![
+    let mut env = vec![
         "PATH=/bin:/usr/bin".to_string(),
         "HOME=/".to_string(),
         format!("IEC_JOB=mink-{}", std::process::id()),
@@ -367,7 +367,22 @@ fn base_env() -> Vec<String> {
         format!("SSL_CERT_FILE={bundled}"),
         format!("CURL_CA_BUNDLE={bundled}"),
         format!("GIT_SSL_CAINFO={bundled}"),
-    ]
+    ];
+    // 标准库与三方包的搜索路径。
+    //
+    // 以前这层由 `native/pycmd.c` 在子进程里补：它读 `MINK_NATIVE_PYTHON_STDLIB`
+    // 再 `setenv("PYTHONPATH", …)`。宿主把 launcher 换成
+    // `libpython.so:Py_BytesMain` 之后那个包装器不再参与，`import numpy` 就
+    // 全部退回 `ModuleNotFoundError`——包本身一直在，只是没人把路径交给它。
+    //
+    // 注意本函数是**白名单**：子进程不继承宿主环境，`init()` 里
+    // `set_var("MINK_NATIVE_PYTHON_STDLIB")` 不会自动传下去，必须在这里显式转发。
+    if let Ok(pythonpath) = std::env::var("MINK_NATIVE_PYTHON_STDLIB")
+        && !pythonpath.trim().is_empty()
+    {
+        env.push(format!("PYTHONPATH={pythonpath}"));
+    }
+    env
 }
 
 /// 两条输出管道的读线程。

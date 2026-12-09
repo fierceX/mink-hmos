@@ -29,3 +29,20 @@ app/build-profile.json5
 
 # 发布产物（HAP）
 dist/
+
+# agent 运行时在工作目录写下的会话状态
+/session.json
+/session.lock
+/todos.json
+/turns.jsonl
+/usage.jsonl
+/conversation.jsonl
+/events.jsonl
+/inputs.json
+/stats.json
+/summary.txt
+/plan-transaction.json
+/context-state.json
+/model-capabilities.json
+/subagents/
+/artifacts/

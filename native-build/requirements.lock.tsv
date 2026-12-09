@@ -1,0 +1,63 @@
+# name	version	route	note
+# route: self / src-meson / src-setuptools / src-rust / wheel-musl / pure
+# 版本取自设备上实际投放的包，不是“计划安装”的版本
+anyio	4.16.0	pure	
+arviz	1.3.0	pure	
+arviz-base	1.3.1	pure	
+arviz-plots	1.3.2	pure	
+arviz-stats	1.3.3	pure	
+beautifulsoup4	4.15.0	pure	
+better-optimize	0.5.1	pure	
+cachetools	8.0.5	pure	
+certifi	2026.10.23	pure	
+cffi	2.1.1	wheel-musl	musllinux 轮子可直接用（纯 C，无 libstdc++）
+cloudpickle	3.1.3	pure	
+cons	0.4.7	pure	
+contourpy	1.4.0	src-meson	meson；9 个 .cpp
+cryptography	46.0.7	src-rust	Rust 扩展，链接静态 OpenSSL 3.0.15；pyo3
+dynesty	3.2.0	pure	
+emcee	3.1.6	pure	
+etuples	0.3.10	pure	
+filelock	4.3.3	pure	
+fonttools	4.69.1	pure	
+h11	0.16.0	pure	
+html2text	2025.4.15	pure	
+httpcore	1.0.9	pure	
+httpx	0.29.0	pure	
+idna	3.21	pure	
+joblib	1.6.0	pure	
+kiwisolver	1.5.1	src-setuptools	setuptools 会注入 -bundle -undefined dynamic_lookup，lld 不认，需手工 clang++
+lazy-loader	0.6	pure	
+logical-unification	0.4.7	pure	
+lxml	6.2.1	src-setuptools	setuptools；依赖 libz/libxslt/libxml2（静态）
+markdown-it-py	4.3.0	pure	
+markdownify	1.2.4	pure	
+matplotlib	3.11.2	src-meson	meson；freetype/harfbuzz/libraqm/qhull/sheenbidi 走子项目
+mdurl	0.1.2	pure	
+minikanren	1.0.5	pure	
+multipledispatch	1.0.0	pure	
+narwhals	2.30.0	pure	
+numpy	2.5.5	src-meson	vendored-meson；内建 OpenBLAS 关闭，走外部 libopenblas
+opt-einsum	3.4.0	pure	
+pandas	3.1.2	src-meson	meson；45 个 .so
+pdfminer-six	20260107	pure	
+pdfplumber	0.11.11	pure	
+pillow	13.0.0	src-setuptools	setuptools；需 PIL 的 setup.cfg 指定 zlib/jpeg 路径
+pygments	2.21.0	pure	
+pymc	6.4.0	pure	
+pymupdf	2.2	self	见 scripts/build-pymupdf-ohos.sh
+pypdfium2	5.15.2	wheel-musl	musllinux 轮子；libpdfium.so 要单独提到 libs/ 根
+pytensor	3.3.8	pure	
+python-docx	1.2.0	pure	
+python-pptx	1.0.2	pure	
+reportlab	4.2.5	pure	
+rich	15.0.0	pure	
+scipy	1.18.1	src-meson	meson + 交叉 gfortran + OpenBLAS 0.3.28；106 个 .so
+setuptools	84.2.1	pure	
+sniffio	1.3.1	pure	
+soupsieve	4.1.4	pure	
+threadpoolctl	3.8.0	pure	
+typing-extensions	4.16.0	pure	
+tzdata	2026.6	pure	
+xarray	2026.12.0	pure	
+xarray-einstats	0.11.0	pure	

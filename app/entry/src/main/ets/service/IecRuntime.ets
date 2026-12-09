@@ -330,6 +330,7 @@ export class IecRuntime {
       // 首次启动解到 <sysroot>/npm —— iec_npm_main 拼的命令行就是
       // <sysroot>/npm/bin/npm-cli.js。解包靠 libarchive（HAR 里的 libarchive.so.13）。
       IecRuntime.unpackNpm();
+      IecRuntime.unpackPythonStdlib(context);
 
       IecRuntime.started = true;
       hilog.info(DOMAIN, TAG, 'IEC runtime ready');
@@ -486,9 +487,9 @@ export class IecRuntime {
       writeSoLauncher(usrBin + '/' + name, BUNDLE_LIBS + 'libtoybox.so',
         'bsh_toybox_main', 2, 0);
     }
-    if (IecRuntime.hasSo('libpycmd.so')) {
-      writeSoLauncher(usrBin + '/python3', BUNDLE_LIBS + 'libpycmd.so',
-        'iec_python_main', 2, 0);
+    if (IecRuntime.hasSo('libpython3.12.so')) {
+      writeSoLauncher(usrBin + '/python3', BUNDLE_LIBS + 'libpython3.12.so',
+        'Py_BytesMain', 2, 0);
     }
     if (IecRuntime.hasSo('libnode.so')) {
       writeSoLauncher(usrBin + '/node', BUNDLE_LIBS + 'libnode.so', 'iec_node_main', 2, 0);
@@ -496,7 +497,7 @@ export class IecRuntime {
 
     // .tar.xz / .tar.bz2 的过滤器（见 XZ_FILTER/BZ2_FILTER）。只有 python3
     // 在包里时才写；否则保持原状，tar 自己会报 unable to run program。
-    if (IecRuntime.hasSo('libpycmd.so')) {
+    if (IecRuntime.hasSo('libpython3.12.so')) {
       writeTxtFile(BIN_DIR + '/xz', IecRuntime.XZ_FILTER);
       writeTxtFile(BIN_DIR + '/bzip2', IecRuntime.BZ2_FILTER);
     }
@@ -591,17 +592,19 @@ export class IecRuntime {
       add('npx', 'libnode.so', 'iec_npx_main');
     }
 
-    // 随包 CPython（libpython3.12.so，导出 Py_BytesMain）：shell 里的 python3
-    // 由 libpycli.so 起——它在 fork 出的子进程里先 PyOS_AfterFork_Child +
-    // Py_FinalizeEx 把继承来的运行时归零，再按普通 CLI 起一遍。源码见
-    // native/pycmd.c。
+    // 随包 CPython：`libpython3.12.so` 是参考项目 `build_python.sh` 的产物——
+    // **CPython 与全部 59 个标准库扩展静态链在同一个 .so 里**，并且带上了
+    // tty/fs/exec shim 与 elfloader。入口是 `Py_BytesMain`，`pip` 是 `iec_pip_main`。
     //
-    // 不要改回参考项目的 libpycmd.so：那是个 16 KB 的 socket 客户端桩，连的是
-    // py-runner.sock，本应用没有那个 runner，命令必然 127
-    // （`python3: cannot reach the interpreter runner`）。
-    if (IecRuntime.hasSo('libpycli.so')) {
-      add('python3', 'libpycli.so', 'iec_python_main');
-      add('python', 'libpycli.so', 'iec_python_main');
+    // 为什么不能用「薄 CLI + 独立 libpython3.12.so」那套：fs shim 的 `/etc`、
+    // `/usr` 等路径重写靠链接期 `--wrap` 实现，只能重写**本次链接的目标文件**
+    // 里的调用；CPython 的 `open()` 在另一个 .so 里就完全够不到，于是
+    // `/etc/ssl/cert.pem` 永远打不开（实测 cafile=None）。静态链同一个 .so 是
+    // 这套 shim 生效的前提。
+    if (IecRuntime.hasSo('libpython3.12.so')) {
+      add('python3', 'libpython3.12.so', 'Py_BytesMain');
+      add('python', 'libpython3.12.so', 'Py_BytesMain');
+      add('pip', 'libpython3.12.so', 'iec_pip_main');
     }
 
     // typst：`.typ` → PDF / PNG 的排版命令（Rust 写的，入口是 iec_typst_main）。
@@ -617,6 +620,47 @@ export class IecRuntime {
         ' 个），检查 ' + BIN_DIR + ' 是否可写';
     }
     return '';
+  }
+
+  // 把 `python-stdlib.tar` 解到 `<filesDir>/python`，得到 `<filesDir>/python/lib/python3.12/`。
+  // `PYTHONHOME`（在 `rust/src/lib.rs` 里设成 `<home>/python`）指向它，
+  // `libpython3.12.so` 据此找标准库——与参考项目 `build_python.sh` 的布局一致。
+  //
+  // 注意解包目标是 **filesDir** 而不是 IEC 的 SYSROOT：两者是不同的目录
+  // （`el2/base/haps/entry/files` vs `el2/base/files`），而 `PYTHONHOME` 用的是
+  // 前者。解错位置的表现是启动即崩，报错只有 `<no Python frame>`。
+  //
+  // 与 npm 同理，用完成标记而不是只看目录：解到一半被强停会留下“目录在、
+  // 标准库不全”的半棵树。
+  private static pyStdlibOs(home: string): string {
+    return home + '/python/lib/python3.12/os.py';
+  }
+
+  private static unpackPythonStdlib(context: common.UIAbilityContext): void {
+    const home: string = context.filesDir;
+    const marker: string = home + '/python/.unpack-complete';
+    try {
+      if (fileIo.accessSync(marker) && fileIo.accessSync(IecRuntime.pyStdlibOs(home))) {
+        return;
+      }
+    } catch (e) {
+      // 不存在，继续解。
+    }
+    try {
+      ensureDir(home + '/python');
+      const rc: number = unpackResource('python-stdlib.tar.gz', home);
+      if (rc !== 0) {
+        hilog.warn(DOMAIN, TAG, 'unpack python-stdlib.tar failed: rc=%{public}d', rc);
+        return;
+      }
+      ensureDir(home + '/python');
+      if (writeTxtFile(marker, 'ok\n') !== 0) {
+        hilog.warn(DOMAIN, TAG, 'cannot write python stdlib completion marker');
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'unpack python-stdlib.tar failed: %{public}s',
+        JSON.stringify(e));
+    }
   }
 
   // 解 npm 的 JS 树。只在 libnode 随包、且目标还不存在时做。
@@ -960,7 +1004,16 @@ export class IecRuntime {
       bundledSize = -1;
     }
     console.error('[mink-iec] tls sources: system=' + systemCount.toString() +
-      ' bundled=' + bundledSize.toString());
+      ' bundled=' + bundledSize.toString() +
+      ' certpem=' + IecRuntime.sizeOf(SYSROOT + '/etc/ssl/cert.pem').toString());
+  }
+
+  private static sizeOf(path: string): number {
+    try {
+      return fileIo.statSync(path).size;
+    } catch (e) {
+      return -1;
+    }
   }
 
   // bundle libs 里有没有这个 so。launcher 只在存在时写，避免"命令在、库不在"

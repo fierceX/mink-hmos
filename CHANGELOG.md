@@ -59,6 +59,23 @@ typst 命令补齐标准 CLI 能力。
   `--diagnostic-format short|full`、`fonts --variants`
 - `--flatten` 明确不支持：typst 0.15 的 `PdfOptions` 没有该选项
 
+依赖 mink `v0.13.0`，并修掉四处会静默出错的构建问题。
+
+- `mink` / `mink-server` 升到 `v0.13.0`（`Cargo.lock` 指向 `b8d3e2d`）；`[patch]` 段
+  默认注释，出包走远端 tag
+- matplotlib 交叉文件补 `-lpython3.12`：少了这个 NEEDED，`import matplotlib` 会
+  直接 SIGABRT（`ft2font` 的模块级 `__getattr__` 会抛 C++ 异常，而 CPython 的
+  `_handle_fromlist` 会去探 `__path__`）。补上后 8 个扩展与真机验证过的产物
+  `.text` 差 1 字节
+- 绘图中文不再出方框：`sitecustomize.py` 的 `_FontSetupFinder` 把随包思源黑体
+  登记进 matplotlib，并排在 `font.sans-serif` 首位
+- pymupdf 补丁顺序修正：`0002` 改的 `extra.cpp` 会被 `mupdfwrap.py` 重新生成，
+  补丁必须在它之后打
+- `typst compile <INPUT> [OUTPUT]` 支持位置输出，与上游签名一致
+- 设备端解压标记改为 `versionCode` + 归档字节数，且解压前先清空目录：
+  `decompressFile` 是合并语义，旧文件不删会让设备跑旧 `.py` 配新 `.so`
+- 原生编译资产收敛到 `native-build/`（脚本、补丁、踩坑），主目录文档只留指针
+
 ## 未发布（更早）
 
 手机侧文件与对话管理。

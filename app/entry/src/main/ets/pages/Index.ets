@@ -1,4 +1,5 @@
 import { common, ConfigurationConstant, Want } from '@kit.AbilityKit';
+import { bundleManager } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { promptAction } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
@@ -157,6 +158,73 @@ const NATIVE_BRIDGE = new MinkBridge();
 @Entry
 @Component
 struct Index {
+  /**
+   * 解压标记的版本号：用应用自己的 `versionCode`，不再手写计数。
+   *
+   * 原先是一个手工递增的常量（投放一次改一次），实际只有本机反复装包时
+   * 才会想起它，发版时反而容易忘。versionCode 每次发版必递增，用它既
+   * 不用维护，又保证新包一定能覆盖设备上的旧解压目录。
+   */
+  /**
+   * 递归删除一个目录。
+   *
+   * `zlib.decompressFile` 是**合并**语义：只覆盖同名文件，不会删掉新包里已经没有的
+   * 旧文件。于是一个装过旧版本的设备，解压出来的可能是 3.9 和 3.11 两代 matplotlib
+   * 混在一起的残缺包 —— 同一份 hap 在新机器上正常、在复用过的机器上崩。
+   * 所以解压前先把目标目录清干净。
+   */
+  private static removeTree(path: string): void {
+    let names: string[] = [];
+    try {
+      names = fileIo.listFileSync(path);
+    } catch (e) {
+      return;
+    }
+    for (const name of names) {
+      const child = `${path}/${name}`;
+      try {
+        if (fileIo.statSync(child).isDirectory()) {
+          Index.removeTree(child);
+        } else {
+          fileIo.unlinkSync(child);
+        }
+      } catch (e) {
+        // 单个失败不影响其余。
+      }
+    }
+    try {
+      fileIo.rmdirSync(path);
+    } catch (e) {
+      // 非空或已不存在。
+    }
+  }
+
+  private static unpackStamp(): string {
+    let code = '0';
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      code = String(info.versionCode);
+    } catch (e) {
+      // 读不到就用固定值：宁可少一次重解，也不要因抛错阻断启动。
+      code = '0';
+    }
+    // 只靠 versionCode 不够：改了 `extras.zip` 却忘了提版本号时，`.so` 会随包换掉、
+    // 解压出来的 `.py` 还是旧的，症状是「同一个二进制 A 机器正常、B 机器崩」。
+    // 把三个归档的字节数并进标记，归档一变就重解，不依赖人记得提版本号。
+    const parts: string[] = [];
+    for (const name of ['extras.zip', 'fonts.zip', 'site-packages.zip']) {
+      try {
+        const fd = getContext().resourceManager.getRawFdSync(name);
+        parts.push(`${fd.length}`);
+        getContext().resourceManager.closeRawFdSync(name);
+      } catch (e) {
+        parts.push('x');
+      }
+    }
+    return `${code}-${parts.join('-')}`;
+  }
+
   @State url: string = '';
   @State error: string = '';
   /** 一次性事件标志：原生页面改完会话数据（如删除对话）置 1，返回时通知 Web。 */
@@ -280,10 +348,27 @@ struct Index {
    */
   private pythonPath(home: string): string {
     const runtime = `${home}/python-runtime`;
+    // 标准库不在 PYTHONPATH 里：它由 `python-stdlib.tar.gz` 解到 `<home>/python`，
+    // 由 `PYTHONHOME`（`rust/src/lib.rs`）指向，与参考项目的布局一致。
+    //
+    // 与参考项目同构的分工：
+    //   - 包本体（`.py` + 数据文件）在 `extras-N` 解压目录，**排在前面**
+    //   - C 扩展（`.so`）在应用 lib 目录，**排在最后**
+    //   - `sitecustomize.py`（也在 extras 里）负责把两半拼起来：它把 lib 目录追到
+    //     `sys.path` 末尾，并在 `sys.meta_path` 末尾挂一个只找扩展模块的 finder。
+    //     所以 `numpy.__init__` 来自 extras、`numpy._core._multiarray_umath` 来自 libs。
+    //
+    // lib 目录不能放前面：hvigor 打包时会把 `libs/` 里的 `.py` 删掉（实测 pandas
+    // 在 hap 里是 45 个 `.so` / 0 个 `.py`），先命中它就会拿到只有 `.so` 的命名空间包。
+    //
+    // 同时它也不能放动态标准库扩展（`_ssl.cpython-312-*.so` 等）：那些链
+    // `libpython3.12.so`，会在一个进程里载入第二份 CPython → SIGSEGV。新形态已把
+    // 标准库扩展静态链进 `libpython.so`，所以这里只留第三方包的 `.so` 子树。
+    // 不再挂 `${runtime}/extras`（无版本号的旧目录）：它一旦存在就永不被覆盖，
+    // 里面的旧包（sympy/mpmath/networkx 等）会绕过裁切继续被 import 到。
     return [
-      `${runtime}/python312.zip`,
-      `${runtime}/site-packages.zip`,
       `${runtime}/extras`,
+      `${runtime}/site-packages.zip`,
       `${runtime}/xlsxwriter.zip`,
       '/data/storage/el1/bundle/libs/arm64'
     ].join(':');
@@ -301,10 +386,10 @@ struct Index {
       return undefined;
     }
 
-    const copyRaw = (name: string): boolean => {
-      const target = `${runtime}/${name}`;
+    const copyRaw = (name: string, targetName?: string, force?: boolean): boolean => {
+      const target = `${runtime}/${targetName ?? name}`;
       try {
-        if (fileIo.accessSync(target)) {
+        if (!force && fileIo.accessSync(target)) {
           return true;
         }
         const data = getContext(this).resourceManager.getRawFileContentSync(name);
@@ -322,21 +407,31 @@ struct Index {
     };
 
     try {
-      copyRaw('python312.zip');
-      copyRaw('site-packages.zip');
+      // `site-packages.zip` 解到固定文件名。历史版本曾按 `EXTRAS_VERSION` 生成带后缀的
+      // 副本，结果每次投放都留一份旧 zip 在设备上；改回固定名 + 强制覆盖。
+      copyRaw('site-packages.zip', 'site-packages.zip', true);
       copyRaw('xlsxwriter.zip');
-      // extras 解压成目录（只解一次）。
+      // extras 解到固定目录 `extras/`；是否重解只看`.ready-<版本>`标记。
+      // 之前用 `extras-N/` 版本化目录，每投一次包就在设备上多留一份完整副本
+      // （单份 ~100 MB），实测装机后沙箱膨胀到数 GB——这就是换回固定名的原因。
       const extrasDir = `${runtime}/extras`;
-      if (!fileIo.accessSync(extrasDir)) {
+      const extrasReady = `${extrasDir}/.ready-${Index.unpackStamp()}`;
+      if (!fileIo.accessSync(extrasReady)) {
         if (copyRaw('extras.zip')) {
+          // 先清干净：decompressFile 只覆盖同名文件，不会删旧包里的多余文件。
+          Index.removeTree(extrasDir);
           try {
             fileIo.mkdirSync(extrasDir, true);
           } catch (e) {
             // 已存在。
           }
-          console.info('[mink-app] unpacking extras.zip');
+          console.info(`[mink-app] unpacking extras.zip (v${Index.unpackStamp()})`);
           await zlib.decompressFile(`${runtime}/extras.zip`, extrasDir);
           fileIo.unlinkSync(`${runtime}/extras.zip`);
+          const handle = fileIo.openSync(extrasReady,
+            fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+          fileIo.writeSync(handle.fd, '1');
+          fileIo.closeSync(handle);
         }
       }
       // 字体：IEC 的 `typst` 命令与 Python 的 matplotlib/Pillow 共用同一份。
@@ -344,9 +439,10 @@ struct Index {
       // 完成标记放在目录里：解压到一半被强停时目录已存在、字体却不全，
       // 只看目录会让一次失败永久生效。
       const fontsDir = `${runtime}/fonts`;
-      const fontsReady = `${fontsDir}/.ready`;
+      const fontsReady = `${fontsDir}/.ready-${Index.unpackStamp()}`;
       if (!fileIo.accessSync(fontsReady)) {
         if (copyRaw('fonts.zip')) {
+          Index.removeTree(fontsDir);
           try {
             fileIo.mkdirSync(fontsDir, true);
           } catch (e) {

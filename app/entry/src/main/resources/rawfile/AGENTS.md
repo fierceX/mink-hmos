@@ -21,8 +21,10 @@ desktop; read this before probing.
   installed; `subprocess` works, `pip install` does not.
 - matplotlib warns about its cache directory on first import; run
   `export MPLCONFIGDIR=$PWD/.mpl` first if that warning is in the way.
-- There is exactly one font set, `python-runtime/fonts/` (Source Han Sans SC and
-  DejaVu Sans Mono); typst and matplotlib both read it.
+- There is exactly one font set, `python-runtime/fonts/` (13 faces: Source Han Sans SC,
+  Libertinus Serif, New Computer Modern + New Computer Modern Math, DejaVu Sans Mono);
+  typst and matplotlib both read it. `fonts.zip` is versioned by `FONTS_VERSION` in
+  `Index.ets` — bump it or the already-extracted copy is never refreshed.
 
 ## Documents (typst)
 
@@ -41,7 +43,13 @@ already injected by the host, so no `--font-path` / `--root` is needed:
   directly (sizes, positions, text). `-f png` + `Read` the image also works and
   is the only way to see the actual pixels.
 - For Chinese text set `#set text(font: ("Source Han Sans SC", "DejaVu Sans Mono"))`
-  at the top of the `.typ` file.
+  at the top of the `.typ` file. The family name really does contain spaces —
+  `"SourceHanSansSC"` is **not** a valid family and only triggers
+  `warning: unknown font family`.
+- Math (`$...$`) uses `New Computer Modern Math` by default and it is bundled;
+  do not assume the Latin text font also covers math glyphs. The typographic
+  families actually registered are `Libertinus Serif`, `NewComputerModern`,
+  `NewComputerModern Math`, `Source Han Sans SC`, `DejaVu Sans Mono`.
 - `--input k=v` fills `sys.inputs.k`: keep one template and pass data instead of
   rewriting the file.
 - `--pages` and tagged PDF are mutually exclusive; `-f html` ignores page rules

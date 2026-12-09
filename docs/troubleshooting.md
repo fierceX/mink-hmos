@@ -40,6 +40,8 @@
 | `typst` 编译出的 PDF 中文是方块 | 随包字体没解出来，或 `.typ` 指定了没装的字体 | 跑 `typst fonts` 看扫到什么；确认 `<filesDir>/python-runtime/fonts/.ready` 存在，否则删掉 `fonts/` 重启重解 |
 | `typst` 报 `PDF/A-2b error: …` | 文档缺 PDF/A 必需信息（如日期/元数据） | 在 `.typ` 里补 `#set document(title: .., date: ..)`；命令行已默认注入时间戳 |
 | `typst` 一次编译几百页超时 | 命令有超时上限，`SIGKILL` 后返回 `did not finish within the timeout` | 分章编译，必要时用 `pypdf` 合并 |
+| `typst compile a.typ b.pdf` 报 `unexpected extra argument` | `rust/typst-cmd` 是自实现 CLI，旧版只收一个位置参数；上游签名是 `typst compile [OPTIONS] <INPUT> [OUTPUT]` | 升级到支持第二个位置参数当输出的版本（`-o` 仍然有效，两者同时给会报错） |
+| 图表里中文变方块，而 typst 中文正常 | matplotlib 的 `font_manager` 只扫系统字体目录，不认 `MINK_FONTS_DIR` | 升级到含 `_FontSetupFinder` 的 `sitecustomize.py`；自检：`rcParams['font.sans-serif'][0]` 应为 `Source Han Sans SC`，详见 [native-build](../native-build/README.md) |
 | `Bash` 里 `python3` 报 `cannot reach the interpreter runner (py-runner.sock)` | 装的是旧包：`libpycmd.so` 是连 `py-runner.sock` 的 socket 桩，本应用没有那个 runner | 升级到用 `libpycli.so` 的版本（`native/pycmd.c`）：shell 里的 `python3` 是真正的命令行解释器，不再依赖 `Python` 工具 |
 | release 包里看不到任何 `mink-app` / JSAPP 日志 | release 构建会吞掉 ArkTS 的 info 级日志（`console.info`、`hilog.info`），只剩原生层 chromium 的日志 | 排查用 debug 构建；release 下要打点只能用 `console.error`（见 [性能](./performance.md)） |
 | 轨迹「导出 HTML」点了没反应 | 下载委托没注册（`canDownload()` 为 false），web 侧因此不渲染按钮 | 看 `[mink-app] download delegate failed`；委托在 `onPageEnd` 注册，要求 controller 已绑定 |

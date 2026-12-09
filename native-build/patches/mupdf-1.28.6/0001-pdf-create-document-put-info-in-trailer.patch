@@ -1,0 +1,14 @@
+--- a/source/pdf/pdf-xref.c
++++ b/source/pdf/pdf-xref.c
+@@ -3767,7 +3767,10 @@
+ 		pdf_dict_put_int(ctx, pages, PDF_NAME(Count), 0);
+ 		pdf_dict_put_array(ctx, pages, PDF_NAME(Kids), 1);
+ 
+-		info = pdf_dict_put_dict(ctx, root, PDF_NAME(Info), 1);
++		/* Info 属于 trailer，不属于 Catalog。原代码挂到 root 下，导致
++		 * `pdf_lookup_metadata()`（从 trailer 找）和 `pdf_set_metadata()`
++		 * 都读不到刚建好的 Producer/Title——新建文档的元数据永远为空。 */
++		info = pdf_dict_put_dict(ctx, trailer, PDF_NAME(Info), 1);
+ 		pdf_dict_put_text_string(ctx, info, PDF_NAME(Producer), "MuPDF " FZ_VERSION);
+ 
+ 		/* Set the trailer of the final xref section. */

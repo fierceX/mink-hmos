@@ -1,0 +1,24 @@
+--- a/platform/c++/implementation/extra.cpp
++++ b/platform/c++/implementation/extra.cpp
+@@ -13,7 +13,10 @@
+ 			int e = fz_lookup_metadata(ctx, doc, key, NULL /*buf*/, 0 /*size*/);
+ 			if (e < 0)
+ 			{
+-				fz_throw(ctx, FZ_ERROR_GENERIC, "key not found: %s", key);
++				/* 键不存在是元数据的正常状态，不是错误。PyMuPDF 的 `Document._getMetadata()`
++				对每个键都会探测一次，新建 PDF 时 `info:*` 全部缺失；把缺失当异常报，
++				会让一次 open() 触发十几个 C++ 异常。返回空串与它的预期一致。 */
++				return std::string();
+ 			}
+ 			assert(e != 0);
+ 			char* buf = (char*) fz_malloc(ctx, e);
+@@ -30,7 +33,8 @@
+ 			int e = pdf_lookup_metadata(ctx, doc, key, NULL /*buf*/, 0 /*size*/);
+ 			if (e < 0)
+ 			{
+-				fz_throw(ctx, FZ_ERROR_GENERIC, "key not found: %s", key);
++				/* 同上：缺失不是错误。 */
++				return std::string();
+ 			}
+ 			assert(e != 0);
+ 			char* buf = (char*) fz_malloc(ctx, e);

@@ -45,7 +45,7 @@ const USAGE: &str = "\
 Usage: typst <command> [options]
 
 Commands:
-  compile <file.typ>   Typeset a document into PDF, PNG, SVG or HTML
+  compile <file.typ> [output]   Typeset a document into PDF, PNG, SVG or HTML
   query <file> <sel>   Find elements by label (e.g. '<intro>') and print them
   fonts                List the fonts the command can see (--variants for faces)
   version              Print the version
@@ -55,7 +55,7 @@ Run `typst compile --help` for the compile options.
 ";
 
 const COMPILE_HELP: &str = "\
-Usage: typst compile [options] <file.typ>
+Usage: typst compile [options] <file.typ> [output]
 
 Options:
   -f, --format <fmt>       pdf (default), png, svg or html
@@ -248,7 +248,7 @@ impl CompileArgs {
         while index < args.len() {
             let raw = &args[index];
             if positional_only {
-                set_input(&mut input, raw)?;
+                set_input(&mut input, &mut parsed.output, raw)?;
                 index += 1;
                 continue;
             }
@@ -378,7 +378,7 @@ impl CompileArgs {
                 _ if flag.starts_with('-') && flag != "-" => {
                     return Err(format!("unknown option `{flag}`"));
                 }
-                _ => set_input(&mut input, raw)?,
+                _ => set_input(&mut input, &mut parsed.output, raw)?,
             }
             index += 1;
         }
@@ -388,12 +388,23 @@ impl CompileArgs {
     }
 }
 
-fn set_input(slot: &mut Option<PathBuf>, raw: &str) -> Result<(), String> {
-    if slot.is_some() {
-        return Err(format!("unexpected extra argument `{raw}`"));
+fn set_input(
+    input: &mut Option<PathBuf>,
+    output: &mut Option<PathBuf>,
+    raw: &str,
+) -> Result<(), String> {
+    // 上游 typst 的签名是 `typst compile [OPTIONS] <INPUT> [OUTPUT]`，大量文档和
+    // 模型生成的命令都写成 `typst compile a.typ a.pdf`。早先这里只收一个位置参数，
+    // 第二个会被当成“多余参数”报错——表现就是“入参好像不一样”。
+    if input.is_none() {
+        *input = Some(PathBuf::from(raw));
+        return Ok(());
     }
-    *slot = Some(PathBuf::from(raw));
-    Ok(())
+    if output.is_none() {
+        *output = Some(PathBuf::from(raw));
+        return Ok(());
+    }
+    Err(format!("unexpected extra argument `{raw}`"))
 }
 
 /// 支持 `--flag=value`；短选项（`-f pdf`）走下一个参数。
@@ -1207,6 +1218,28 @@ mod tests {
         assert!(parse_pages("0").is_err());
         assert!(parse_pages("x").is_err());
         assert!(parse_pages("").is_err());
+    }
+
+    #[test]
+    fn positional_output_is_accepted() {
+        // 上游签名是 `typst compile [OPTIONS] <INPUT> [OUTPUT]`，文档和模型生成的
+        // 命令几乎都这么写；只收一个位置参数会让第二个参数被当成“多余参数”。
+        let args = ["a.typ", "a.pdf"].map(String::from);
+        let parsed = CompileArgs::parse(&args).unwrap();
+        assert_eq!(parsed.input, PathBuf::from("a.typ"));
+        assert_eq!(parsed.output, Some(PathBuf::from("a.pdf")));
+    }
+
+    #[test]
+    fn positional_output_conflicts_with_dash_o() {
+        let args = ["-o", "x.pdf", "a.typ", "y.pdf"].map(String::from);
+        assert!(CompileArgs::parse(&args).is_err());
+    }
+
+    #[test]
+    fn three_positionals_are_rejected() {
+        let args = ["a.typ", "a.pdf", "extra"].map(String::from);
+        assert!(CompileArgs::parse(&args).is_err());
     }
 
     #[test]
