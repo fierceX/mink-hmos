@@ -1,7 +1,7 @@
 # Mink 配置示例（脱敏）
 #
-# 用法：复制为 app/entry/src/main/resources/rawfile/minkrc 并填入真实 api_key。
-# 该文件在首次启动时播种到 <filesDir>/home/.minkrc；之后不再覆盖。
+# 用法：填好后放到 <filesDir>/home/.minkrc（用户级）。设置页「导入配置」写的就是这个
+# 位置，导完自动热重载（不重启服务，只影响之后新建的会话）。应用不会覆盖已有文件。
 #
 # mink 配置示例
 #
@@ -141,7 +141,22 @@ max_message_bytes = 16777216      # 16 MiB：控制通道单帧上限（>= 4096�
 max_pending_calls = 64            # 允许同时在途的挂起子调用数（>= 1）
 stop_grace_ms = 2000              # 超时/取消撤销后等待优雅退出的宽限（毫秒）
 
-[web]
-client = true          # Mink 搜索和读取网页正文（走 DeepSeek tools 端点）
+# ── 网页搜索与读取 ──────────────────────────────────────────────
+# mink 0.14 起这三项是**端点级**开关（默认全 false）：单端点写 [provider.web]，
+# 命名端点写 [providers.<名称>.web]。写在顶层 [web] 只当否决用，写 true 不会开启。
+# 依赖它的工具是 WebSearch / WebFetch；没开启时 surface 直接隐藏，聊天不受影响。
+[provider.web]
+client = true          # Mink 的搜索与读取网页正文（走下面的独立检索服务）
 native_search = true   # DeepSeek 对话内置搜索
 native_read_url = true # DeepSeek 对话内置读链
+
+# 独立检索服务：WebSearch / WebFetch 自己的凭据，**不再复用聊天密钥**（0.14 起）。
+# 缺凭据时两个工具只是不出现（RetrievalUnavailable），聊天仍然可用。
+[web.retrieval]
+api_key = "sk-REPLACE_ME"                          # 与上面的 [provider] api_key 相同时照填
+# api_key_env = "MINK_RETRIEVAL_API_KEY"           # 二选一：从环境变量读
+# base_url = "https://api.deepseek.com/v1/tools"   # 缺省就是它；不能带凭据 / 查询 / 片段
+
+# 顶层 [web] 只剩否决权（只能关、不能开）：写 false 会关掉端点已开启的开关。
+# [web]
+# client = false

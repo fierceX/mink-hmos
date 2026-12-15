@@ -34,6 +34,14 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "metadata": [
+          {
+            // 桌面长按图标的快捷方式（新建会话）；动作经 `want.parameters` 的
+            // `minkAction` 传给 EntryAbility，只接受白名单里的值。
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
+          }
+        ],
         "skills": [
           {
             "entities": [

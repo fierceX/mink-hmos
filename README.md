@@ -56,21 +56,18 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | `Read` / `Write` / `Edit` / `Grep` / `Glob` / `Todo*` / `Plan*` | mink 内置 | 可用 |
 | 图片输入 | 附件上传 + `Read` 读图 | 能力由 `.minkrc` 的 `provider.image_input` 决定（设置页的「支持读图」开关）；没写时看 `vision_models` 白名单 |
 | AI 标识 | 助手消息标注「AI 生成」 | 可用 |
-| `WebSearch` / `WebFetch` | DeepSeek `/v1/tools/` | 可用 |
+| `WebSearch` / `WebFetch` | 独立检索服务（默认 DeepSeek `/v1/tools/`） | 可用；需端点 `[provider.web] client = true` + `[web.retrieval]` 凭据（0.14 起不再复用聊天密钥） |
 | 多工作区 | 每会话独立 `cwd` | 可用 |
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
 | 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」 | 可用 |
 
 ## 截图
 
-真机会话（HarmonyOS，HUAWEI Pura X）：
-
-| 生成 docx | 工具全部在本机 | 工作区文件 |
+| <img src="docs/assets/screenshots/trace.jpg" width="260" alt="会话轨迹"> | <img src="docs/assets/screenshots/file-preview.jpg" width="260" alt="预览 PDF 报告"> | <img src="docs/assets/screenshots/files.jpg" width="260" alt="工作区文件"> |
 |---|---|---|
-| <img src="docs/assets/screenshots/task.jpg" width="260" alt="Mink 在手机上用 Python 生成 docx 并给出产物路径"> | <img src="docs/assets/screenshots/tools.jpg" width="260" alt="Mink 在手机上列出 Bash、Python 与 RunCode 工具"> | <img src="docs/assets/screenshots/files.jpg" width="260" alt="Mink 在手机上浏览工作区文件"> |
-| 4 次 Python 执行，产物直接落在工作区 | `Bash` / `Python` / `RunCode` 均可用 | 原生目录浏览、系统打开与分享 |
+| <img src="docs/assets/screenshots/chat-edit.jpg" width="260" alt="对话与用量"> | <img src="docs/assets/screenshots/chat-process.jpg" width="260" alt="执行过程"> | <img src="docs/assets/screenshots/chat-pdf.jpg" width="260" alt="输出 PDF 报告"> |
 
-> 截图已去除 EXIF 等元数据并裁掉系统状态栏。
+拉取代码，分析，并输出高质量 PDF 报告。缓存命中和轨迹能实时查看。
 
 ## 快速开始
 
@@ -121,7 +118,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 依赖与资产
 
-- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.13.0"`，联调本地源码时取消 `[patch]` 注释。
+- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.14.0"`，联调本地源码时取消 `[patch]` 注释（当前设备互控与紧凑切换器仍通过本地 `[patch]` 构建）。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **不随包提供 `.minkrc`**：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`，不会在工作区生成 `.minkrc`。
 
@@ -138,7 +135,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 194–217 MB（随 Web 内容变）。
 - 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
-- 仓库尚未配置 CI；`tag = "v0.13.0"` 已在 mink 仓库发布（指向 `b8d3e2d`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
+- 仓库尚未配置 CI；`tag = "v0.14.0"` 已在 mink 仓库发布（指向 `c957682`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
 
 ## 文档
 
@@ -152,7 +149,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 - [Guncat-Work-for-hmos](https://github.com/zhubowen-bot/Guncat-Work-for-hmos)：IEC 执行核（`libiec_server` 与随包命令 `.so`）与 Python 运行时资产的整理参考了该项目；本项目在此基础上把执行核接进 mink 的 `ShellBackend` / `PythonBackend`。
 
-默认模型端点与 `WebSearch` / `WebFetch` 由 DeepSeek 提供，配置项见 `examples/minkrc.example`。
+默认模型端点由 DeepSeek 提供；`WebSearch` / `WebFetch` 走单独声明的检索服务（`[web.retrieval]`），端点能力开关写在 `[provider.web]`，见 `examples/minkrc.example`。
 
 ## 许可
 

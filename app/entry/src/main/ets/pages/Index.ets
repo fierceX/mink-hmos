@@ -1,8 +1,9 @@
 import { common, ConfigurationConstant, Want } from '@kit.AbilityKit';
 import { bundleManager } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
-import { promptAction } from '@kit.ArkUI';
+import { OnLoadInterceptEvent, promptAction, window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { systemShare } from '@kit.ShareKit';
 import mink from 'libmink_mobile.so';
 import { IecRuntime } from '../service/IecRuntime';
 import { fileIo } from '@kit.CoreFileKit';
@@ -47,17 +48,30 @@ class MinkBridge {
   }
 
   /**
-   * Web 的主题选择（已解析成明暗）同步给原生：整应用切换色彩模式，
-   * 原生页面的 `$r('sys.color…')` 资源随之变成深/浅色系。
+   * Web 的主题选择同步给原生：整应用切换色彩模式，原生页面的
+   * `$r('sys.color…')` 资源随之变成深/浅色系。
+   *
+   * 接受两种形态：
+   * - 旧前端（v0.13.0 及更早）传**已解析的明暗** boolean —— 只能钉死色系；
+   * - 新前端传**原始偏好** `'system' | 'light' | 'dark'` —— `system` 时保持
+   *   `COLOR_MODE_NOT_SET`（跟随系统）。
+   *
+   * 为什么要区分：WebView 的 `prefers-color-scheme` 跟随系统（`darkMode(Auto)`），
+   * 一旦原生按解析结果钉死色系，系统后续切换就再也传不进来 —— 表现就是
+   * “有深浅色但不跟随系统”。
    */
-  setThemeMode(dark: boolean): void {
+  setThemeMode(mode: boolean | string): void {
+    const follow = mode === 'system';
+    const dark = mode === true || mode === 'dark';
     AppStorage.setOrCreate('minkDark', dark);
     try {
       const context = getContext(this) as common.UIAbilityContext;
       context.getApplicationContext().setColorMode(
-        dark
-          ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
-          : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT,
+        follow
+          ? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET
+          : (dark
+            ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+            : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT),
       );
     } catch (e) {
       console.info(`[mink-app] setColorMode failed: ${(e as BusinessError).message}`);
@@ -87,6 +101,44 @@ class MinkBridge {
       return false;
     }
     return sharePath(context, resolved);
+  }
+
+  /**
+   * 把一段纯文本交给系统分享面板（备忘录 / 微信 …），省掉“复制 → 切 App → 粘贴”。
+   *
+   * 零权限：分享面板由系统拉起，不需要声明任何权限。分享数据走 IPC 有 200 KB
+   * 上限，所以超长回复直接返回 false，由 web 侧回退到复制。
+   */
+  shareText(text: string): boolean {
+    if (text === '' || text.length > 60000) {
+      console.info(`[mink-app] shareText rejected: length=${text.length}`);
+      return false;
+    }
+    try {
+      const record: systemShare.SharedRecord = { utd: 'general.plain-text', content: text };
+      const controller = new systemShare.ShareController(new systemShare.SharedData(record));
+      controller.show(getContext(this) as common.UIAbilityContext, {
+        previewMode: systemShare.SharePreviewMode.DETAIL,
+        selectionMode: systemShare.SelectionMode.SINGLE,
+      }).catch((error: BusinessError) => {
+        console.info(`[mink-app] shareText failed: ${error.message}`);
+      });
+      return true;
+    } catch (e) {
+      console.info(`[mink-app] shareText threw: ${(e as BusinessError).message}`);
+      return false;
+    }
+  }
+
+  /**
+   * 运行期防熄屏：web 侧按“有没有运行中会话”驱动。
+   *
+   * 开关在原生设置页（默认关）；页面不可见时一律释放，所以 web 侧不配对调
+   * `false` 也不会把常亮留在后台。
+   */
+  setKeepScreenOn(on: boolean): void {
+    keepScreenOnWanted = on;
+    syncKeepScreenOn(getContext(this) as common.UIAbilityContext, true);
   }
 
   /** 打开原生文件浏览页；`path` 是 web 当前所在目录，作为初始位置。 */
@@ -154,6 +206,55 @@ function safeDownloadName(suggested: string): string {
 }
 
 const NATIVE_BRIDGE = new MinkBridge();
+
+/** URL 是不是 http(s)；其余 scheme（`about:` / `blob:` / `data:` / `file:` …）不归外链守卫管。 */
+function isHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim());
+}
+
+/**
+ * 本机服务地址：只有这几个 host 的主帧导航才放行。
+ *
+ * 端口会变（首选 18765，被占时换），所以只比 host、不比端口。
+ */
+function isLoopbackUrl(url: string): boolean {
+  const match = /^https?:\/\/(\[[0-9a-fA-F:]+\]|[^/?#:]+)(?::\d+)?(?:[/?#]|$)/i.exec(url.trim());
+  if (match === null) {
+    return false;
+  }
+  const host = match[1].toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+}
+
+/** 通知点击携带的会话定位参数（EntryAbility 写入 AppStorage）。 */
+interface OpenSessionPayload {
+  session?: string;
+  project?: string;
+}
+
+/** web 侧想要的防熄屏状态（有运行中会话）。 */
+let keepScreenOnWanted = false;
+
+/**
+ * 把防熄屏落到窗口上：开关关闭、web 没要求、或页面不可见时一律释放。
+ *
+ * 页面不可见时必须释放：常亮只对“看着它跑”有意义，放后台还常亮是纯耗电。
+ */
+function syncKeepScreenOn(context: common.UIAbilityContext, visible: boolean): void {
+  const wanted = visible && keepScreenOnWanted
+    && loadAppSettings(context.filesDir).keep_screen_on === true;
+  try {
+    window.getLastWindow(context).then((win: window.Window) => {
+      win.setWindowKeepScreenOn(wanted).catch((error: BusinessError) => {
+        console.info(`[mink-app] keep screen on failed: ${error.message}`);
+      });
+    }).catch((error: BusinessError) => {
+      console.info(`[mink-app] get last window failed: ${error.message}`);
+    });
+  } catch (e) {
+    console.info(`[mink-app] keep screen on threw: ${(e as BusinessError).message}`);
+  }
+}
 
 @Entry
 @Component
@@ -231,6 +332,10 @@ struct Index {
   @StorageLink('minkSessionsChanged') sessionsChanged: number = 0;
   /** 保存页切换了默认工作区：需要重建服务并重载页面。 */
   @StorageLink('minkWorkspaceChanged') workspaceChanged: number = 0;
+  /** 桌面快捷方式带来的动作（`EntryAbility` 写入）；派发给 web 后清空。 */
+  @StorageLink('minkLaunchAction') launchAction: string = '';
+  /** 通知点击带来的会话定位（`EntryAbility` 写入）；本页消费后清空。 */
+  @StorageLink('minkOpenSession') @Watch('consumeOpenSession') openSessionPayload: string = '';
   /** WebView 首次绘制完成后才揭开：之前用同色遮罩盖住白屏/半成品。 */
   @State revealed: boolean = false;
   /** 运行时准备只做一次（首屏绘制完成后开始）。 */
@@ -241,6 +346,8 @@ struct Index {
   private downloadDelegateInstalled: boolean = false;
   /** 已开始的下载：guid → 目标绝对路径。完成时用它打开导出文件。 */
   private downloadTargets: Map<string, string> = new Map();
+  /** boot() 未完成时先挂起的通知会话查询串（`session=…&project=…`）。 */
+  private pendingOpenQuery: string = '';
 
   /**
    * 注册下载委托。
@@ -305,6 +412,13 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    // 冷启动由通知拉起时，载荷在组件创建前已写入 AppStorage；@Watch 不会为
+    // 初始值触发，先主动消费一次（boot() 尚未跑，会挂起到拼 URL）。
+    this.consumeOpenSession();
+    // 键盘避让保持系统默认（OFFSET：整页上移、WebView 尺寸不变、不重排）。
+    // 不要改成 RESIZE：前端自己用 `visualViewport` 适配键盘（`useVisualViewport`
+    // 发布 `--mk-viewport-height` / `--mk-viewport-top`），ArkUI 再压缩一次视口会
+    // 叠成瞬时重排 —— 表现为键盘弹起时"移得太快 + 露出 WebView / 窗口的白底"。
     // 页面实例重建时 controller 是新的，委托还没装：先把能力位归零，
     // 否则 `canDownload()` 会误报 true（按钮可见、点了没反应），
     // 直到新的 `onPageEnd` 重新注册。
@@ -561,7 +675,12 @@ struct Index {
       mink.init(home, 'deepseek-v4-flash', 2, stdlib, iecSocket);
       const port = mink.startServer();
 
-      this.url = `http://127.0.0.1:${port}/`;
+      let initial = `http://127.0.0.1:${port}/`;
+      if (this.pendingOpenQuery !== '') {
+        initial = `${initial}?${this.pendingOpenQuery}`;
+        this.pendingOpenQuery = '';
+      }
+      this.url = initial;
       // 兜底：页面加载失败/回调不来时，别让遮罩一直盖着。
       setTimeout(() => { this.revealed = true; }, 5000);
       // 原生页面通过 loopback HTTP 调会话 API（与 Web 工作台同一套），
@@ -608,6 +727,12 @@ struct Index {
   /** 页面实例销毁：模块级能力位不随实例消亡，离开时一并复位。 */
   aboutToDisappear(): void {
     downloadDelegateReady = false;
+    syncKeepScreenOn(getContext(this) as common.UIAbilityContext, false);
+  }
+
+  /** 页面不可见（切后台 / 被原生页盖住）：常亮立刻释放。 */
+  onPageHide(): void {
+    syncKeepScreenOn(getContext(this) as common.UIAbilityContext, false);
   }
 
   /**
@@ -617,6 +742,10 @@ struct Index {
    * `mink:sessions-changed` 后重取 `/api/sessions`，滚动位置与 SSE 都保留。
    */
   onPageShow(): void {
+    // 回到前台：按 web 当前想要的会话状态恢复常亮（开关仍由设置页管）。
+    syncKeepScreenOn(getContext(this) as common.UIAbilityContext, true);
+    // 热启动走快捷方式：页面已经加载过，直接派发。
+    this.flushLaunchAction();
     if (this.workspaceChanged !== 0) {
       this.workspaceChanged = 0;
       // 冷启动进 Index 时 `boot()` 还没跑完（url 为空）：新工作区已被 boot()
@@ -636,6 +765,60 @@ struct Index {
       .runJavaScript("window.dispatchEvent(new Event('mink:sessions-changed'))")
       .catch((err: BusinessError) => {
         console.info(`[mink-app] notify sessions changed failed: ${err.message}`);
+      });
+  }
+
+  /**
+   * 消费通知点击带来的会话定位参数：冷启在 boot() 拼进初始 URL；页面已加载
+   * 则直接 loadUrl 带参数重载，Web 按已有的 `?session&project` 恢复会话。
+   */
+  private consumeOpenSession(): void {
+    const payload = this.openSessionPayload;
+    if (payload === '') {
+      return;
+    }
+    this.openSessionPayload = '';
+    let parsed: OpenSessionPayload | null = null;
+    try {
+      parsed = JSON.parse(payload) as OpenSessionPayload;
+    } catch (e) {
+      return;
+    }
+    const session = parsed?.session ?? '';
+    const project = parsed?.project ?? '';
+    if (session === '' || project === '') {
+      return;
+    }
+    const query = `session=${encodeURIComponent(session)}&project=${encodeURIComponent(project)}`;
+    if (this.url === '') {
+      this.pendingOpenQuery = query;
+      return;
+    }
+    const base = this.url.split('?')[0];
+    try {
+      this.controller.loadUrl(`${base}?${query}`);
+      console.info(`[mink-app] open session from notification: ${session}`);
+    } catch (e) {
+      console.info(`[mink-app] open session failed: ${(e as BusinessError).message}`);
+    }
+  }
+
+  /**
+   * 把原生侧收到的快捷方式动作派发给 web（派发后清空，避免重复触发）。
+   *
+   * 动作值在 `EntryAbility` 已经过白名单，这里拼进 JS 是安全的；冷启动时页面
+   * 还没加载完，所以 `onPageEnd` 也要调一次。
+   */
+  private flushLaunchAction(): void {
+    if (this.launchAction === '' || this.url === '') {
+      return;
+    }
+    const action = this.launchAction;
+    this.launchAction = '';
+    this.controller
+      .runJavaScript(`window.dispatchEvent(new CustomEvent('mink:action', { detail: '${action}' }))`)
+      .catch((err: BusinessError) => {
+        console.info(`[mink-app] dispatch launch action failed: ${err.message}`);
       });
   }
 
@@ -700,6 +883,8 @@ struct Index {
           .onPageEnd(() => {
             // 下载委托要 controller 已绑定到 Web 组件才能装，所以放在这里。
             this.installDownloadDelegate();
+            // 冷启动走快捷方式：页面加载完才能派发动作。
+            this.flushLaunchAction();
             // 重资产放到首屏之后：IEC / Python 的准备都在 JS 主线程上，
             // 放在 WebView 创建前后会直接拖慢首屏。
             // `onPageEnd` 仍早于首次内容绘制：再让出 800ms，等首屏稳定后
@@ -710,6 +895,37 @@ struct Index {
                 void this.prepareRuntimes(`${getContext(this).filesDir}`);
               }, 800);
             }
+          })
+          // 长按菜单兜底：部分机型的系统菜单只给“自动填充”，没有粘贴。
+          // 缺标准 `PASTE` 条目时补一个；点击返回 false = 先跑自定义逻辑再走
+          // 系统默认（标准 id 由系统执行），自己读剪贴板要 READ_PASTEBOARD，不申请。
+          .editMenuOptions({
+            onCreateMenu: (items: Array<TextMenuItem>): Array<TextMenuItem> => {
+              if (items.some((item: TextMenuItem) => item.id.equals(TextMenuItemId.PASTE))) {
+                return items;
+              }
+              const paste: TextMenuItem = { id: TextMenuItemId.PASTE, content: '粘贴' };
+              return items.concat([paste]);
+            },
+            onMenuItemClick: (_item: TextMenuItem, _range: TextRange): boolean => false,
+          })
+          // 主帧导航守卫：会话里的普通外链不能把整个 WebView 顶掉成外部网页
+          // （ArkWeb 没开 `onWindowNew`，`target="_blank"` 会被静默吞掉，
+          // 裸的同 frame 导航又会把应用换成外部页面）。
+          // 只拦「主帧 + http(s) + 非回环」：iframe、`about:blank`、`blob:`
+          // （导出 HTML）、`data:`、`file:` 一律放行。
+          .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+            const request = event.data;
+            if (!request.isMainFrame()) {
+              return false;
+            }
+            const url: string = request.getRequestUrl();
+            if (!isHttpUrl(url) || isLoopbackUrl(url)) {
+              return false;
+            }
+            console.info(`[mink-app] intercept main-frame external: ${url}`);
+            NATIVE_BRIDGE.openUrl(url);
+            return true;
           })
           .onFirstContentfulPaint(() => {
             // 必须等这个回调：首次绘制之前 WebView 的表面是空的（实测每轮
@@ -724,6 +940,9 @@ struct Index {
           .domStorageAccess(true)
           .databaseAccess(true)
           .javaScriptAccess(true)
+          // WebView 的深色模式跟随系统：默认是 Off，页面的 `prefers-color-scheme`
+          // 恒为浅色，web 侧“跟随系统”就永远解析成浅色，再把原生钉死在浅色。
+          .darkMode(WebDarkMode.Auto)
           // 把应用设置/文件浏览入口交给 web 设置页与侧边栏渲染，
           // 桌面端没有这个对象，对应入口自然不出现。
           .javaScriptProxy({
@@ -731,8 +950,8 @@ struct Index {
             name: 'minkNative',
             methodList: [
               'getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles',
-              'closeApp', 'setThemeMode', 'openFile', 'shareFile',
-              'openUrl', 'canDownload',
+              'closeApp', 'setThemeMode', 'openFile', 'shareFile', 'shareText',
+              'openUrl', 'canDownload', 'setKeepScreenOn',
             ],
             controller: this.controller,
           })

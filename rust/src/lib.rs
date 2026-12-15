@@ -25,11 +25,12 @@ static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REGISTRY: OnceLock<std::sync::Mutex<Arc<Registry>>> = OnceLock::new();
 /// 重建 Registry 的闭包：restart_server 用它重新读取 `.minkrc`。
 static BUILD: OnceLock<Box<dyn Fn() -> Result<Registry> + Send + Sync>> = OnceLock::new();
-/// 当前 HTTP 服务的端口与任务句柄；重启时先 abort 再同端口重绑。
+/// 当前 HTTP 服务的端口与任务句柄；重启时先关闭设备监听，再同端口重绑。
 type ServerSlot = (
     u16,
     tokio::sync::watch::Sender<bool>,
     tokio::task::JoinHandle<()>,
+    mink_server::peer::PeerShutdown,
 );
 static SERVER: OnceLock<std::sync::Mutex<Option<ServerSlot>>> = OnceLock::new();
 static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
@@ -420,13 +421,24 @@ pub fn restart_server() -> Result<u32> {
     // 旧服务只**通知**关闭、不 await 也不 abort：`abort()` 之后等在
     // JoinHandle 上会让进程在设备上直接 SIGABRT（实测），而优雅关闭的信号
     // 足以让它在 SSE 结束后自行退出。句柄随之 drop（detach）即可。
-    if let Some((_, shutdown, _handle)) = SERVER
+    if let Some((_, shutdown, _handle, peer)) = SERVER
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
         .expect("server lock")
         .take()
     {
         let _ = shutdown.send(true);
+        rt()?.block_on(peer.close());
+    }
+    // 旧 Registry 的会话必须先关：会话写租约是 `<session_dir>/session.lock` 上的
+    // 文件锁，旧 runtime 不释放的话，新 Registry 重新 open 会拿到 WouldBlock →
+    // 409 "session is locked by another process"（web 侧直接把这句抛给用户）。
+    // 旧服务只是被通知关闭、还挂着 SSE，不会自己关会话，所以这里显式
+    // shutdown_all（顺带关掉 MCP hub）。
+    if let (Ok(old), Some(runtime)) = (registry(), RUNTIME.get())
+        && let Err(error) = runtime.block_on(async { old.shutdown_all().await })
+    {
+        eprintln!("[mink-mobile] shutdown old sessions failed: {error}");
     }
     // 端口保留：start_server 会带重试地重绑同一个端口，origin 不变，
     // WebView 的缓存与 localStorage 都能续用。
@@ -503,15 +515,6 @@ pub fn start_server() -> Result<u32> {
     // 需要再加一层启动时随机生成的 token。
     let guard =
         Arc::new(mink_server::api::middleware::HostGuardConfig::from_bind_host("127.0.0.1", None));
-    let app = mink_server::api::middleware::apply_security_layer(
-        mink_server::api::api_routes(state)
-            .fallback_service(mink_server::web_assets::embedded_serve.into_service()),
-        guard,
-    )
-    // REST JSON、历史分页与嵌入的 5 MB 前端包在链路上压缩。tower-http 的默认
-    // predicate 已经把 SSE 排除在外——压缩缓冲会给每一帧加延迟。
-    .layer(tower_http::compression::CompressionLayer::new());
-
     let runtime = rt()?;
     let requested = PORT.load(std::sync::atomic::Ordering::SeqCst);
     // 重启优先沿用原端口（origin 不变）；首次启动优先固定端口。
@@ -536,6 +539,20 @@ pub fn start_server() -> Result<u32> {
         .local_addr()
         .map_err(|error| Error::from_reason(format!("cannot read local addr: {error}")))?
         .port();
+    let (routes, peer) = runtime.block_on(mink_server::peer::mount_managed(
+        mink_server::api::api_routes(state.clone()),
+        state,
+        home.join("home"),
+        port,
+    ));
+    let app = mink_server::api::middleware::apply_security_layer(
+        routes.fallback_service(mink_server::web_assets::embedded_serve.into_service()),
+        guard,
+    )
+    // REST JSON、历史分页与嵌入的 5 MB 前端包在链路上压缩。tower-http 的默认
+    // predicate 已经把 SSE 排除在外——压缩缓冲会给每一帧加延迟。
+    .layer(tower_http::compression::CompressionLayer::new());
+
     PORT.store(port, std::sync::atomic::Ordering::SeqCst);
     eprintln!("[mink-mobile] http server on 127.0.0.1:{port} (rebind={requested})");
     let handle = runtime.spawn(async move {
@@ -551,7 +568,7 @@ pub fn start_server() -> Result<u32> {
     *SERVER
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
-        .expect("server lock") = Some((port, shutdown_tx, handle));
+        .expect("server lock") = Some((port, shutdown_tx, handle, peer));
     Ok(port as u32)
 }
 

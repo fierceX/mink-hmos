@@ -1,10 +1,12 @@
 # Mink 鸿蒙 app
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-15
 
 agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/SSE），只有 LLM 推理走
 云端；UI 是 mink 仓库 `apps/web` 的 React 工作台，编译期由 `mink-server/build.rs` 跑
 `npm run build` 后嵌进 `.so`。
+
+设备互控只挂载在 loopback 工作台的安全层内。LAN 独立监听只接受配对与授权业务，禁止暴露原生桥和本机管理路由。重启必须先关闭旧 PeerHub，复用身份，重新生成 boot_id。
 
 本文件只写**改动约束**。构建与签名见 [build](./docs/build.md)，进程模型见
 [architecture](./docs/architecture.md)，指标见 [performance](./docs/performance.md)，
@@ -20,7 +22,10 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 
 ### 依赖 mink
 
-- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前固定 **v0.13.0**。
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前固定 **v0.14.0**。
+- 本地联调时 `[patch]` 指向 `../../mink`，此时编译的是 mink HEAD。设备互控（`peer-lan` /
+  `peer-relay`）与紧凑设备切换器尚未随 `v0.14.0` 发布，当前真机包依赖该 patch；
+  `v0.14.0` tag 本身不含 `peer-lan` / `peer-relay` feature。
 - `[patch."https://github.com/fierceX/mink.git"]` 那段**默认注释掉**：出包走远端 tag。
   要联调本地 mink 源码时再取消注释，改指 `../../mink`。
 - 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败
@@ -44,8 +49,10 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 ### 工具面
 
 - 白名单**按能力拼**，不要在别处写死工具名：`RunCode` / `Python` 需 Python 运行时与 IEC
-  都在；`Bash` 需 IEC socket；`WebSearch` / `WebFetch` 恒在（`[web] client = false` 时
-  surface 自行隐藏）。
+  都在；`Bash` 需 IEC socket；`WebSearch` / `WebFetch` 恒在，但 mink 0.14 起它们是**端点级**
+  开关：端点写了 `[provider.web] client = true`（或 `[providers.<名>.web]`）**且**
+  `[web.retrieval]` 有凭据才出现，否则以 `RetrievalUnavailable` 隐藏（聊天不受影响）。
+  顶层 `[web]` 只剩否决权（`restrict` 只做 `&= unwrap_or(true)`），写 `true` 不会开启。
 - **`SelectProjection` 必须与 `MINK_CONTEXT_STRATEGY=fork_curator` 成对出现**。白名单显式
   选了它而策略不是 `fork_curator` 时，`mink-core` 的 surface 解析会 `bail!`，**会话创建
   直接失败**（不是隐藏工具）。
@@ -54,9 +61,25 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 - MCP 元工具**不在这里判断**：hub 是后台异步连的，静态猜会抢跑（连完前建会话 →
   `unknown tool`），由 `mink-server` 装配 `AgentOptions` 时按就绪状态增删。
 
+### mink 0.14 的服务端策略（手机端会被动接受）
+
+这些不是本仓库能绕开的，改 `.minkrc` / 原生页面时要按它们设计：
+
+- **项目级 `.minkrc` 不得声明或选择命名端点**：出现 `[providers]` / `[provider.default]` /
+  `[web.retrieval]` / `[provider.web]` 时 `ProviderCatalog::from_layers` 直接 `bail!`，
+  **会话创建失败**（不是降级）。工作区文件是 agent 可写的，这一点尤其容易踩。
+- `PATCH /api/config?scope=workspace` 拒绕 `providers` / `provider_default`（422）；
+  命名端点只能写在用户级 `$MINK_HOME/.minkrc`。
+- `POST /api/sessions/{id}/provider` 要 `{provider, model?, expected_generation}`
+  （`deny_unknown_fields`）：生成不对就 409；切换期间所有写操作（提交/附件/中断）
+  也回 409 `session is switching or closed`。切换会替换 runtime 并广播 `Replaced`，
+  SSE 由服务端重订阅——手机端 `restart_server` 会重建整个 Registry，web 侧自己重拉。
+- 配置解析失败的错误只回第一行定位（`TOML parse error at line N`），不再回显源码；
+  所以手机日志/UI 里看不到用户密钥。
+
 ### 原生 ↔ Web 桥
 
-`window.minkNative` 只有这 9 个方法；`MinkBridge` 与 `methodList` 必须一一对应：
+`window.minkNative` 只有这 11 个方法；`MinkBridge` 与 `methodList` 必须一一对应：
 
 | 方法 | 用途 | web 侧怎么用 |
 |---|---|---|
@@ -67,7 +90,9 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 | `shareFile(path)` | 分享沙箱内文件，返回 `bool` | 同上 |
 | `openUrl(url)` | 外链交系统浏览器，只收 http(s)，返回 `bool` | 统一走 `openExternalUrl` |
 | `canDownload()` | 下载委托是否就绪 | 轨迹「导出 HTML」的可见性 |
-| `setThemeMode(dark)` | 主题同步给原生页面 | 主题切换 |
+| `setThemeMode(mode)` | `light` / `dark` / `system`；`system` 回到 `COLOR_MODE_NOT_SET` | 主题切换，传**原始偏好**而不是解析后的明暗 |
+| `shareText(text)` | 系统分享面板；≤60k 字符，超限返回 `false` | 消息气泡「分享」，仅 `shareText !== undefined` 时渲染 |
+| `setKeepScreenOn(on)` | 有运行中会话时保持常亮（原生设置页开关，默认关） | `nativeSetKeepScreenOn` |
 | `closeApp()` | 退出应用 | Web 没有可处理的返回时 |
 
 - web 侧一律用 mink 仓库 `data/native.ts` 的包装函数，不直接碰 `window.minkNative`。

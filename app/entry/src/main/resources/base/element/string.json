@@ -15,6 +15,10 @@
     {
       "name": "download_permission_reason",
       "value": "在下载目录中创建并读写工作区文件"
+    },
+    {
+      "name": "shortcut_new_session",
+      "value": "新建会话"
     }
   ]
 }

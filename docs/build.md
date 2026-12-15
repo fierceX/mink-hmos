@@ -114,8 +114,8 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ```toml
 [dependencies]
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", default-features = false, features = ["web-api", "mcp-http"] }
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.14.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.14.0", default-features = false, features = ["web-api", "mcp-http"] }
 
 # 本地联调时取消注释；默认关闭，出包走远端 tag
 #[patch."https://github.com/fierceX/mink.git"]
@@ -124,7 +124,7 @@ mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", de
 #mink-mcp    = { path = "../../mink/crates/mink-mcp" }
 ```
 
-- **CI / 他人构建**：靠 `tag = "v0.13.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
+- **CI / 他人构建**：靠 `tag = "v0.14.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
   首次换 tag 后要给 checkout 软链一份 `apps/web/node_modules`，否则
   `mink-server/build.rs` 的 `npm run build` 会以 `vite: command not found` 失败。
 - **本地开发**：取消 `[patch]` 注释，指回同级目录的 `mink`，改 mink 立即生效。
@@ -134,7 +134,8 @@ mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.13.0", de
 
 `tag` 名要核对远端实际有的引用（`git ls-remote --tags https://github.com/fierceX/mink.git`）：
 发版脚本按 `v{version}` 打 tag，历史上也出现过只推 `mink-core-v{version}` 的情况。
-`v0.13.0` 已确认存在（指向 `b8d3e2d`）。
+`v0.14.0` 已确认存在（指向 `c957682`）。`v0.14.0` 尚不含 `peer-lan` / `peer-relay` feature；
+启用设备互控（含跨网中继）的真机构建需配合本地 `[patch]`。
 
 ## CI
 

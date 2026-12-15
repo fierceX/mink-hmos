@@ -206,9 +206,16 @@ struct WorkspaceFilesPage {
     }
     const context = getContext(this) as common.UIAbilityContext;
     try {
-      saveAppSettings(`${context.filesDir}`, { workspace_root: this.cwd });
-      // Index 的 onPageShow 据此重启服务并重载 Web 页面。
-      AppStorage.setOrCreate('minkWorkspaceChanged', 1);
+      const home = `${context.filesDir}`;
+      // 工作区没变就不写设置、也不重启服务：重启会重建 Registry，活跃会话得重新
+      // 打开（旧 Registry 不关会话时还会撞 session.lock）。存到当前工作区是最
+      // 常见的路径，不该为它打断正在跑的对话。
+      const previous = loadAppSettings(home).workspace_root ?? `${home}/workspace`;
+      if (previous !== this.cwd) {
+        saveAppSettings(home, { workspace_root: this.cwd });
+        // Index 的 onPageShow 据此重启服务并重载 Web 页面。
+        AppStorage.setOrCreate('minkWorkspaceChanged', 1);
+      }
     } catch (e) {
       this.notice = `已保存 ${saved} 个文件，但工作区设置失败：${(e as BusinessError).message}`;
     }
