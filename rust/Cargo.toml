@@ -14,12 +14,12 @@ crate-type = ["cdylib"]
 [dependencies]
 # `mink-server` 不在 crates.io，`mink-core` 的移动端接入面（ShellBackend /
 # PythonBackend / drive_bootstrap）也还没发版，所以两个都从仓库取源码。
-# 固定到 mink v0.14.0 tag；本地联调时用下方 `[patch]` 指回同级目录的 mink 源码。
+# 固定到 mink v0.15.0 tag；本地联调时用下方 `[patch]` 指回同级目录的 mink 源码。
 #
-# v0.14.0 已正式发布（远端 tag 存在）。永远不要改回 `branch = "main"`：
+# v0.15.0 已正式发布（远端 tag 存在）。永远不要改回 `branch = "main"`：
 # 主干一动构建就挂。
-mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.14.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.14.0", default-features = false, features = ["web-api", "mcp-http", "peer-lan", "peer-relay"] }
+mink = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.15.0", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.15.0", default-features = false, features = ["web-api", "mcp-http", "peer-lan", "peer-relay"] }
 
 axum = "0.8"
 ctor = "0.2"
@@ -37,18 +37,11 @@ tower-http = { version = "0.6", features = ["compression-gzip", "compression-br"
 # 本地开发：把上面两个 Git 依赖改指到同级目录的 mink 源码。
 # 路径相对本文件：`mink-hmos/rust` → `../../mink`。
 #
-# 2026-12-09：**默认关闭**，改用 GitHub 上的 tag。本地 `../mink` 工作区可能
-# 处于半重构状态（未提交改动不一致）而编不过，那样会连带阻塞出包。
-# 需要本地联调 mink 源码时，把下面五行取消注释即可。
-#
-# 2026-12-16（v0.15.0 联调）：**临时打开**。本地 `../../mink` 已准备好 v0.15.0
-# （多端互控零 IP 自动发现、Relay → LAN 自动回切、扫码/设备名/一步授权等）；
-# 将 `v0.15.0` tag 推送到 GitHub 后，请把上方两处 `tag` 改为 `"v0.15.0"`、
-# 重新注释此 `[patch]` 段并刷新 `Cargo.lock`。
-[patch."https://github.com/fierceX/mink.git"]
-mink-core = { path = "../../mink/crates/mink-core" }
-mink-server = { path = "../../mink/crates/mink-server" }
-mink-mcp = { path = "../../mink/crates/mink-mcp" }
+# **默认注释掉**：出包走远端 tag。要联调本地 mink 源码时再取消注释。
+#[patch."https://github.com/fierceX/mink.git"]
+#mink-core = { path = "../../mink/crates/mink-core" }
+#mink-server = { path = "../../mink/crates/mink-server" }
+#mink-mcp = { path = "../../mink/crates/mink-mcp" }
 
 # `typst` 命令是独立 crate（产出 libtypstcmd.so，随包成 libtypst.so）：它不依赖
 # mink，也不该跟着桥接层一起编。转成 workspace 只为共用一份 lock 与 release

@@ -17,6 +17,8 @@ export const startServer: () => number;
 export const probeNativePython: (stdlibZip: string) => string;
 /** 是否有会话正在执行一轮；切后台时据此决定是否申请长时任务。 */
 export const hasRunningSessions: () => boolean;
+/** 返回当前正在执行一轮的会话 ID 列表，供切后台初始化通知基线。 */
+export const runningSessionIds: () => string[];
 export const version: () => string;
 /** 校验 `.minkrc` 文本；空串表示通过，否则为解析错误。 */
 export const validateConfig: (text: string) => string;

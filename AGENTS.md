@@ -22,12 +22,9 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 
 ### 依赖 mink
 
-- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v0.14.0**。
-- 本地联调时 `[patch]` 指向 `../../mink`（已准备 **v0.15.0**）：包含零 IP 多网卡自动发现、
-  Relay → LAN 自动回切、自建中继、紧凑设备切换器、设备名/扫码/一步授权与断连恢复；
-  推送 `v0.15.0` tag 后再把 `rust/Cargo.toml` 的 `tag` 切到 `v0.15.0` 并注释 `[patch]`。
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v0.15.0**（已含设备互控、扫码配对等能力）。
 - `[patch."https://github.com/fierceX/mink.git"]` 那段**默认注释掉**：出包走远端 tag。
-  要联调本地 mink 源码时再取消注释，改指 `../../mink`。
+  要联调本地 `../../mink` 源码时再取消注释，改指同级目录。
 - 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败
   （lock 与 manifest 对不上是这个仓库踩过的坑）。
 - 不要改回 `branch = "main"`：主干一动构建就挂。

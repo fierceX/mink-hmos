@@ -185,22 +185,23 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onBackground');
     // 只有真有会话在跑时才申请长时任务：空转的后台保活会被系统判为滥用，
     // 也会让通知栏一直挂着“正在运行”。
-    let running = false;
+    let runningIds: string[] = [];
     try {
-      running = mink.hasRunningSessions();
+      runningIds = mink.runningSessionIds();
     } catch (error) {
       // 读不到会话状态：本轮**不保活**（宁可少保活，也不挂一条可能空转的通知），
       // 同时把可能残留的任务停掉，避免泄漏。
-      this.writeKeepAliveDiag(`background hasRunningSessions failed: ${(error as BusinessError).message} ⇒ 不申请并停止`);
+      this.writeKeepAliveDiag(`background runningSessionIds failed: ${(error as BusinessError).message} ⇒ 不申请并停止`);
       this.notifier.stop('background-error');
       this.stopKeepAlive();
       return;
     }
-    this.writeKeepAliveDiag(`background running=${running} userStopped=${this.userStopped}`);
+    const running = runningIds.length > 0;
+    this.writeKeepAliveDiag(`background running=${running} count=${runningIds.length} userStopped=${this.userStopped}`);
     if (running) {
       this.startKeepAlive();
       const settings = loadAppSettings(this.context.filesDir);
-      this.notifier.start(this.context, settings.notify_on_finish, settings.notify_banner);
+      this.notifier.start(this.context, settings.notify_on_finish, settings.notify_banner, runningIds);
     } else {
       this.notifier.stop('idle');
       this.stopKeepAlive();

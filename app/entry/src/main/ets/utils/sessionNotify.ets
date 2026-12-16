@@ -196,7 +196,12 @@ export class SessionNotifier {
   /**
    * 切后台时调用。设置未开或通知未授权时静默跳过（不占后台资源）。
    */
-  start(context: common.UIAbilityContext, enabled: boolean, banner: boolean): void {
+  start(
+    context: common.UIAbilityContext,
+    enabled: boolean,
+    banner: boolean,
+    seededRunningIds: string[] = [],
+  ): void {
     this.stop('restart');
     if (!enabled) {
       this.writeDiag(context, 'skip start: notify_on_finish=false');
@@ -221,9 +226,14 @@ export class SessionNotifier {
     this.busy = false;
     this.initialized = false;
     this.runningBefore = new Map();
+    for (const id of seededRunningIds) {
+      if (id !== '') {
+        this.runningBefore.set(id, true);
+      }
+    }
     this.pendingBefore = new Map();
     this.notified = new Set();
-    this.writeDiag(context, `start banner=${this.banner}`);
+    this.writeDiag(context, `start banner=${this.banner} seededRunning=${this.runningBefore.size}`);
     this.schedule(0);
   }
 
@@ -357,17 +367,18 @@ export class SessionNotifier {
       }
       const isRunning = session.status === 'running';
       const pending = session.pending_input_count ?? 0;
-      if (!this.initialized) {
+      const seededRunning = !this.initialized && this.runningBefore.get(id) === true;
+      if (!this.initialized && !seededRunning) {
         this.runningBefore.set(id, isRunning);
         this.pendingBefore.set(id, pending);
         continue;
       }
       const wasRunning = this.runningBefore.get(id) ?? false;
-      const prevPending = this.pendingBefore.get(id) ?? 0;
+      const prevPending = this.pendingBefore.get(id) ?? pending;
       this.runningBefore.set(id, isRunning);
       this.pendingBefore.set(id, pending);
 
-      if (pending > prevPending) {
+      if (this.initialized && pending > prevPending) {
         const signature = `input:${id}:${pending}`;
         if (!this.notified.has(signature)) {
           this.notified.add(signature);

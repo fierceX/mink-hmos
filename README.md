@@ -7,7 +7,7 @@
   ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
   ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
   ![Runtime](https://img.shields.io/badge/runtime-mink%200.15.0-6E56CF)
-  ![Version](https://img.shields.io/badge/version-0.1.0-1A7F4E)
+  ![Version](https://img.shields.io/badge/version-0.15.0-1A7F4E)
   ![Status](https://img.shields.io/badge/status-preview-FF8A3D)
   ![License](https://img.shields.io/badge/license-MIT-2EA043)
 
@@ -59,6 +59,7 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | `WebSearch` / `WebFetch` | 独立检索服务（默认 DeepSeek `/v1/tools/`） | 可用；需端点 `[provider.web] client = true` + `[web.retrieval]` 凭据（0.14 起不再复用聊天密钥） |
 | 多工作区 | 每会话独立 `cwd` | 可用 |
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
+| 后台通知 | 会话完成 / 失败 / 中断 / 待确认时发本地通知 | 可用；可在设置页开关通知与顶部条幅，点击通知直达会话 |
 | 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」 | 可用 |
 | 设备互控 | 零 IP 局域网自动发现 + 自建跨网中继，Scan Kit 扫码配对与设备名自动交换 | 可用（跟进 mink `0.15.0`） |
 
@@ -92,7 +93,7 @@ make deploy DEVICE=<ip:port>
 
 ```
 rust/                 Rust 桥接层（cdylib，NAPI 边界）
-  src/lib.rs            init / startServer / hasRunningSessions / version
+  src/lib.rs            init / restartServer / startServer / reloadConfig / hasRunningSessions / runningSessionIds / version
   src/iec.rs            IEC exec 客户端（fork + dlopen，含超时与 kill）
   src/shell_backend.rs  把 IEC 接成 mink 的 ShellBackend
   src/native_py.rs      PTC 运行时：`python3 -c bootstrap` 子进程 + stdio 控制通道
@@ -101,13 +102,13 @@ rust/                 Rust 桥接层（cdylib，NAPI 边界）
 native/pycmd.c        `python3` 命令的 C 垫片（→ libpycli.so）
 
 app/                  HarmonyOS 工程
-  entry/src/main/ets/entryability/EntryAbility.ets  生命周期与长时任务
-  entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥 + 下载委托
-  entry/src/main/ets/pages/AppSettings.ets     工作区位置、导入配置与版本信息
+  entry/src/main/ets/entryability/EntryAbility.ets  生命周期、长时任务与后台通知
+  entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥（含扫码 / 通知跳转）+ 下载委托
+  entry/src/main/ets/pages/AppSettings.ets     工作区位置、导入配置、防熄屏 / 通知开关与版本信息
   entry/src/main/ets/pages/WorkspaceFiles.ets  文件管理器（打开 / 分享 / 删除）
   entry/src/main/ets/pages/Workspaces.ets      删除工作区的对话（保留文件）
   entry/src/main/ets/service/IecRuntime.ets    IEC 运行时准备与 launcher 指纹
-  entry/src/main/ets/utils/                    文件动作、受保护路径、分享入口
+  entry/src/main/ets/utils/                    文件动作、受保护路径、分享入口、后台通知轮询
   entry/libs/arm64-v8a/                        随包原生库（LFS）
   entry/src/main/resources/rawfile/            Python 运行时 zip（LFS）
 
@@ -119,7 +120,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 依赖与资产
 
-- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 在 `v0.15.0` tag 推送前仍先保留 `[patch]` 指向本地 `../../mink`（推送后切到 `tag = "v0.15.0"` 并注释 `[patch]`）。
+- **mink 源码走 Git tag**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `v0.15.0`（含 `peer-lan` / `peer-relay`），本地 `[patch]` 默认注释，联调时再取消。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **不随包提供 `.minkrc`**：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`，不会在工作区生成 `.minkrc`。
 
@@ -127,7 +128,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 已验证（真机）：Bash、Python、RunCode（含工具桥接）、WebSearch/WebFetch、图片附件与读图、
 上传文件到工作区、多工作区、长时任务申请、轨迹视图与「导出 HTML」、外链拉起系统浏览器、
-空闲会话清扫。
+空闲会话清扫、设备互控与扫码配对、后台会话通知（含条幅与点击直达会话）。
 
 限制：
 
@@ -136,7 +137,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 194–217 MB（随 Web 内容变）。
 - 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
-- 仓库尚未配置 CI；`tag = "v0.14.0"` 已在 mink 仓库发布（指向 `c957682`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
+- 仓库尚未配置 CI；`tag = "v0.15.0"` 已在 mink 仓库发布（指向 `e1d4dbc`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
 
 ## 文档
 

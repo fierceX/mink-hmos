@@ -590,6 +590,15 @@ pub fn has_running_sessions() -> bool {
         .unwrap_or(false)
 }
 
+/// 返回当前正在执行一轮的会话 ID 列表，供宿主切后台时初始化通知基线。
+#[napi]
+pub fn running_session_ids() -> Vec<String> {
+    REGISTRY
+        .get()
+        .map(|cell| cell.lock().expect("registry lock").running_session_ids())
+        .unwrap_or_default()
+}
+
 /// 库版本，供宿主在设置页展示。
 #[napi]
 pub fn version() -> String {

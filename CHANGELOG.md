@@ -1,17 +1,17 @@
 # Changelog
 
-## 未发布
+## 0.15.0 (2026-12-16)
 
 ### 设备互控
 
 - 跟进 mink `0.15.0` 个人设备互控：零 IP 多网卡自动发现（过滤容器网卡、无内网接口也可直接启用并随 Wi-Fi 自动上线）、自建跨网中继（`mink-relay`）、跨子网 RFC1918 私网直连，以及回到内网后中继自动回切 `LAN 直连`。
 - 扫码与便捷配对：接入 `window.minkNative.scanQrCode` + `takeScanResult`（同步启动 Scan Kit、页面轮询结果；免权限读取电脑端纯本地二维码，避开 ArkWeb `asyncMethodList` 不等待 Promise 的限制）；`init()` 通过 `deviceInfo.marketName` / `productModel` 注入 `MINK_DEVICE_NAME` 在配对时自动交换设备名；邀请端支持「同时允许它控制本机」一步授权，卡片改为内联改名。
 - 紧凑设备切换器与断连承接：菜单标注候选设备「局域网可达」与 `LAN 直连` / `中继已连接` 路径，远端失联时提供流内「重试连接 / 切回本机」双按钮；后台自动暂停互控轮询，切回前台立即刷新。
-- 依赖当前通过 `[patch]` 指向本地已完成 `0.15.0` 准备的 `../../mink`（推送 `v0.15.0` tag 后可将 `rust/Cargo.toml` 的 `tag` 升至 `v0.15.0` 并关闭 `[patch]`）。
+- 依赖 mink `v0.15.0` 远端 tag（本地 `[patch]` 已关闭）。
 
 ### 应用与工作台
 
-- 应用 0.1.3：备案号展示、桌面快捷方式、原生桥接（`setThemeMode` 三态、`shareText`、`setKeepScreenOn`）与保活 / 冷启动修正。
+- 应用 0.15.0：备案号展示、桌面快捷方式、原生桥接（`setThemeMode` 三态、`shareText`、`setKeepScreenOn`）与保活 / 冷启动修正；后台会话完成 / 失败 / 中断 / 待确认时发本地通知与条幅，点击通知直达对应会话。
 - 修复重建 Registry 前未关闭旧会话的问题；保存到当前工作区不再重启服务。
 - 手机端新增原生文件管理器、工作区对话管理（删除对话保留工作区文件）与设置页入口；会话列表改为事件驱动刷新。
 - Web 设置新增用户级 / 当前工作区配置作用域，支持字段级 `PATCH /api/config`；读图能力由 `provider.image_input` / `vision_models` 决定。
@@ -27,7 +27,7 @@
 
 ### 构建与依赖
 
-- `mink` / `mink-server` 依赖声明升到 `v0.14.0`（`[patch]` 当前指向本地 mink HEAD，以包含尚未发布的设备互控与前端改动）。
+- `mink` / `mink-server` 依赖声明升至 `v0.15.0` 远端 tag（本地 `[patch]` 默认关闭）。
 - 交叉构建补 `-lpython3.12` 等修复以稳定 matplotlib / pymupdf 等原生扩展；原生构建资产收敛到 `native-build/`。
 - 设备端资源解压按 `versionCode` + 归档大小判定并先清空目录，避免新旧 `.py` / `.so` 混用。
 

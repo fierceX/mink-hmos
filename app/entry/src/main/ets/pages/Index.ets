@@ -200,8 +200,13 @@ class MinkBridge {
    * 轮询 `takeScanResult()` 取结果。
    */
   scanQrCode(): boolean {
-    if (this.scanPending) return false;
+    if (this.scanPending && Date.now() - this.scanStartedAt < MinkBridge.SCAN_LOCK_TIMEOUT_MS) {
+      return false;
+    }
+    this.scanSeq += 1;
+    const seq = this.scanSeq;
     this.scanPending = true;
+    this.scanStartedAt = Date.now();
     this.scanValue = '';
     try {
       const options: scanBarcode.ScanOptions = {
@@ -211,10 +216,16 @@ class MinkBridge {
       };
       scanBarcode.startScanForResult(getContext(this) as common.UIAbilityContext, options)
         .then((result: scanBarcode.ScanResult): void => {
+          if (seq !== this.scanSeq) {
+            return;
+          }
           this.scanValue = result.originalValue ?? '';
           this.scanPending = false;
         })
         .catch((error: BusinessError): void => {
+          if (seq !== this.scanSeq) {
+            return;
+          }
           this.scanPending = false;
           this.scanValue = '';
           console.info(`[mink-app] scanQrCode failed: ${error.code} ${error.message}`);
@@ -231,7 +242,13 @@ class MinkBridge {
 
   /** 读取扫码状态：`pending` / `ok:<内容>` / `empty`（已取消或失败）。 */
   takeScanResult(): string {
-    if (this.scanPending) return 'pending';
+    if (this.scanPending && Date.now() - this.scanStartedAt < MinkBridge.SCAN_LOCK_TIMEOUT_MS) {
+      return 'pending';
+    }
+    if (this.scanPending) {
+      this.scanPending = false;
+      this.scanStartedAt = 0;
+    }
     if (this.scanValue !== '') {
       const value = this.scanValue;
       this.scanValue = '';
@@ -240,7 +257,18 @@ class MinkBridge {
     return 'empty';
   }
 
+  /** 页面销毁时复位扫码状态，防止回调丢失导致后续无法再次扫码。 */
+  resetScanState(): void {
+    this.scanSeq += 1;
+    this.scanPending = false;
+    this.scanStartedAt = 0;
+    this.scanValue = '';
+  }
+
+  private static readonly SCAN_LOCK_TIMEOUT_MS = 10 * 60_000;
   private scanPending = false;
+  private scanStartedAt = 0;
+  private scanSeq = 0;
   private scanValue = '';
 }
 
@@ -780,6 +808,7 @@ struct Index {
   /** 页面实例销毁：模块级能力位不随实例消亡，离开时一并复位。 */
   aboutToDisappear(): void {
     downloadDelegateReady = false;
+    NATIVE_BRIDGE.resetScanState();
     syncKeepScreenOn(getContext(this) as common.UIAbilityContext, false);
   }
 
