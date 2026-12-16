@@ -6,7 +6,7 @@
 
   ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
   ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
-  ![Runtime](https://img.shields.io/badge/runtime-mink%200.12.0-6E56CF)
+  ![Runtime](https://img.shields.io/badge/runtime-mink%200.15.0-6E56CF)
   ![Version](https://img.shields.io/badge/version-0.1.0-1A7F4E)
   ![Status](https://img.shields.io/badge/status-preview-FF8A3D)
   ![License](https://img.shields.io/badge/license-MIT-2EA043)
@@ -60,6 +60,7 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | 多工作区 | 每会话独立 `cwd` | 可用 |
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
 | 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」 | 可用 |
+| 设备互控 | 零 IP 局域网自动发现 + 自建跨网中继，Scan Kit 扫码配对与设备名自动交换 | 可用（跟进 mink `0.15.0`） |
 
 ## 截图
 
@@ -118,7 +119,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 依赖与资产
 
-- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `tag = "v0.14.0"`，联调本地源码时取消 `[patch]` 注释（当前设备互控与紧凑切换器仍通过本地 `[patch]` 构建）。
+- **mink 源码走 Git**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 在 `v0.15.0` tag 推送前仍先保留 `[patch]` 指向本地 `../../mink`（推送后切到 `tag = "v0.15.0"` 并注释 `[patch]`）。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **不随包提供 `.minkrc`**：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`，不会在工作区生成 `.minkrc`。
 

@@ -7,7 +7,8 @@ import { systemShare } from '@kit.ShareKit';
 import mink from 'libmink_mobile.so';
 import { IecRuntime } from '../service/IecRuntime';
 import { fileIo } from '@kit.CoreFileKit';
-import { BusinessError, zlib } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, zlib } from '@kit.BasicServicesKit';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { webview } from '@kit.ArkWeb';
 import router from '@ohos.router';
 import { appSettingsPath, loadAppSettings } from './AppSettings';
@@ -190,6 +191,57 @@ class MinkBridge {
   canDownload(): boolean {
     return downloadDelegateReady;
   }
+
+  /**
+   * 启动系统 Scan Kit 扫码界面读取 `mink-pair-v2` 邀请二维码。
+   *
+   * ArkWeb 的 asyncMethodList 不会等待异步方法返回的 Promise（实测 JS 立即
+   * 拿到空结果，扫码完成后的值再无人接收），因此这里改为同步启动 + 由页面
+   * 轮询 `takeScanResult()` 取结果。
+   */
+  scanQrCode(): boolean {
+    if (this.scanPending) return false;
+    this.scanPending = true;
+    this.scanValue = '';
+    try {
+      const options: scanBarcode.ScanOptions = {
+        scanTypes: [scanCore.ScanType.QR_CODE],
+        enableMultiMode: false,
+        enableAlbum: true,
+      };
+      scanBarcode.startScanForResult(getContext(this) as common.UIAbilityContext, options)
+        .then((result: scanBarcode.ScanResult): void => {
+          this.scanValue = result.originalValue ?? '';
+          this.scanPending = false;
+        })
+        .catch((error: BusinessError): void => {
+          this.scanPending = false;
+          this.scanValue = '';
+          console.info(`[mink-app] scanQrCode failed: ${error.code} ${error.message}`);
+        });
+      return true;
+    } catch (e) {
+      const err = e as BusinessError;
+      this.scanPending = false;
+      this.scanValue = '';
+      console.info(`[mink-app] scanQrCode threw: ${err.message}`);
+      return false;
+    }
+  }
+
+  /** 读取扫码状态：`pending` / `ok:<内容>` / `empty`（已取消或失败）。 */
+  takeScanResult(): string {
+    if (this.scanPending) return 'pending';
+    if (this.scanValue !== '') {
+      const value = this.scanValue;
+      this.scanValue = '';
+      return `ok:${value}`;
+    }
+    return 'empty';
+  }
+
+  private scanPending = false;
+  private scanValue = '';
 }
 
 /** 下载委托是否已注册；`MinkBridge.canDownload` 据此回答。 */
@@ -672,7 +724,8 @@ struct Index {
           console.info(`[mink-app] IEC runtime unavailable: ${err}`);
         }
       }
-      mink.init(home, 'deepseek-v4-flash', 2, stdlib, iecSocket);
+      const deviceName = (deviceInfo.marketName || deviceInfo.productModel || '').trim();
+      mink.init(home, 'deepseek-v4-flash', 2, stdlib, iecSocket, deviceName !== '' ? deviceName : null);
       const port = mink.startServer();
 
       let initial = `http://127.0.0.1:${port}/`;
@@ -951,7 +1004,7 @@ struct Index {
             methodList: [
               'getWorkspaceRoot', 'openWorkspaceRoot', 'openWorkspaceFiles',
               'closeApp', 'setThemeMode', 'openFile', 'shareFile', 'shareText',
-              'openUrl', 'canDownload', 'setKeepScreenOn',
+              'openUrl', 'canDownload', 'setKeepScreenOn', 'scanQrCode', 'takeScanResult',
             ],
             controller: this.controller,
           })

@@ -105,6 +105,7 @@ pub fn init(
     max_running: u32,
     python_stdlib_zip: Option<String>,
     iec_socket: Option<String>,
+    device_name: Option<String>,
 ) -> Result<()> {
     if REGISTRY.get().is_some() {
         return Ok(());
@@ -144,6 +145,13 @@ pub fn init(
             "MINK_FONTS_DIR",
             PathBuf::from(&home).join("python-runtime").join("fonts"),
         );
+        if let Some(name) = device_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            std::env::set_var("MINK_DEVICE_NAME", name);
+        }
         // 手机端没有本机 shell，也不做 Goal：固定工具面，免得桌面配置里的
         // 开放工具集在设备上暴露一个永远跑不起来的工具。
         let has_iec = iec_socket

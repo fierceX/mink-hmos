@@ -41,9 +41,10 @@ tower-http = { version = "0.6", features = ["compression-gzip", "compression-br"
 # 处于半重构状态（未提交改动不一致）而编不过，那样会连带阻塞出包。
 # 需要本地联调 mink 源码时，把下面五行取消注释即可。
 #
-# 2026-12-15（真机联调）：**临时打开**。设备互控（peer-lan / peer-relay）与紧凑设备
-# 切换器尚未随 v0.14.0 发布，包内互控能力与前端来自本地 mink HEAD；后续发布含这些
-# 能力的新 tag 后再改回注释状态，并重新生成 Cargo.lock（否则 cargo check --locked 会失败）。
+# 2026-12-16（v0.15.0 联调）：**临时打开**。本地 `../../mink` 已准备好 v0.15.0
+# （多端互控零 IP 自动发现、Relay → LAN 自动回切、扫码/设备名/一步授权等）；
+# 将 `v0.15.0` tag 推送到 GitHub 后，请把上方两处 `tag` 改为 `"v0.15.0"`、
+# 重新注释此 `[patch]` 段并刷新 `Cargo.lock`。
 [patch."https://github.com/fierceX/mink.git"]
 mink-core = { path = "../../mink/crates/mink-core" }
 mink-server = { path = "../../mink/crates/mink-server" }

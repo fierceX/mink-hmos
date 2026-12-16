@@ -1,14 +1,14 @@
 # 架构
 
-> 更新日期：2026-12-15
+> 更新日期：2026-12-16
 
 进程模型、请求链路，以及原生与 Web 之间那条刻意画窄的边界。
 
-## 局域网互控
+## 多端设备互控
 
-Rust 桥在取得回环端口后用 peer-lan 装配设备面板，身份和授权随应用私有 home 持久化。用户在侧栏「设备互控」开启，两端打开局域网发现，一端主动申请，两端在 60 秒内核对同一组 8 位数字并确认。未发现时可手动使用邀请串。重启前等待旧 PeerHub 关闭并释放文件锁和监听端口。配对后，被控端还要开启「允许本机被控」和对应设备的控制权限。两端都可独立撤权。
+Rust 桥在取得回环端口后用 `peer-lan` + `peer-relay` 装配设备互控（`init()` 通过 `MINK_DEVICE_NAME` 传入设备机型名作为默认配对名称），身份和授权随应用私有 `home/peer` 持久化（`peers.json` schema v3 自动启用零 IP 多网卡管理）。用户在设备切换器打开「设备互控设置…」即可直接启用，无需选择本机 IP：同子网优先 mDNS 自动发现并在 60 秒内核对 8 位 EKM 数字；跨网场景可接入自建 `mink-relay`，或直接点击「扫码配对」（通过 `window.minkNative.scanQrCode` 调起鸿蒙 Scan Kit 扫描电脑端生成的 `mink-pair-v2` 本地二维码）并核对主机指纹与 8 位核对码，邀请端支持勾选「同时允许它控制本机」一步完成授权。回到同一内网后，中继会话会通过已配对 mDNS 与端到端 `/status` 携带的 `lan_addrs` 自动切回 `LAN 直连`。
 
-ArkWeb 继续只访问本机 HTTP。Rust 在选定的私网 IPv4 上使用独立的双向 TLS 监听，按白名单转发会话与事件流。系统挂起进程时无法保证可达，服务重启后需刷新远端页面。
+ArkWeb 继续只访问本机 loopback HTTP。Rust 在自动筛选的有效私网网卡与中继通道上运行 Ed25519 RPK TLS 1.3 双向认证，按显式白名单转发会话与 SSE 流。系统挂起进程时无法保证可达，远端失联时页面流内直接提供「重试连接 / 切回本机」按钮，服务重启后也可一键恢复。
 
 ## 进程模型
 
@@ -180,6 +180,9 @@ window.minkNative?.shareFile?.(path)      // 分享沙箱内文件
 window.minkNative?.openUrl?.(href)        // 外链交给系统浏览器（只收 http/https）
 window.minkNative?.canDownload?.()        // 下载委托是否就绪（门控轨迹「导出 HTML」）
 window.minkNative?.setThemeMode?.(dark)   // 主题同步给原生页面
+window.minkNative?.setKeepScreenOn?.(on)   // 有运行中会话时保持屏幕常亮
+window.minkNative?.scanQrCode?.()         // 启动 Scan Kit 扫码配对（同步返回是否拉起）
+window.minkNative?.takeScanResult?.()     // 轮询扫码结果：pending / ok:<内容> / empty
 window.minkNative?.closeApp?.()           // Web 没有可处理的返回时退出应用
 ```
 

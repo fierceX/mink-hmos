@@ -1,6 +1,6 @@
 # Mink 鸿蒙 app
 
-> 更新日期：2026-12-15
+> 更新日期：2026-12-16
 
 agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/SSE），只有 LLM 推理走
 云端；UI 是 mink 仓库 `apps/web` 的 React 工作台，编译期由 `mink-server/build.rs` 跑
@@ -22,10 +22,10 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 
 ### 依赖 mink
 
-- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前固定 **v0.14.0**。
-- 本地联调时 `[patch]` 指向 `../../mink`，此时编译的是 mink HEAD。设备互控（`peer-lan` /
-  `peer-relay`）与紧凑设备切换器尚未随 `v0.14.0` 发布，当前真机包依赖该 patch；
-  `v0.14.0` tag 本身不含 `peer-lan` / `peer-relay` feature。
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v0.14.0**。
+- 本地联调时 `[patch]` 指向 `../../mink`（已准备 **v0.15.0**）：包含零 IP 多网卡自动发现、
+  Relay → LAN 自动回切、自建中继、紧凑设备切换器、设备名/扫码/一步授权与断连恢复；
+  推送 `v0.15.0` tag 后再把 `rust/Cargo.toml` 的 `tag` 切到 `v0.15.0` 并注释 `[patch]`。
 - `[patch."https://github.com/fierceX/mink.git"]` 那段**默认注释掉**：出包走远端 tag。
   要联调本地 mink 源码时再取消注释，改指 `../../mink`。
 - 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败
@@ -40,6 +40,7 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 | 变量 | 值 | 约束 |
 |---|---|---|
 | `MINK_HOME` / `HOME` | `<filesDir>/home` | 两个都要设，`load_user_layer` 两者都认 |
+| `MINK_DEVICE_NAME` | `deviceInfo.marketName` / `productModel` | `init()` 可选传入，供多端互控配对与 mDNS 广播默认设备名 |
 | `MINK_FONTS_DIR` | `<filesDir>/python-runtime/fonts` | `typst` 与 matplotlib/Pillow 共用这一份 |
 | `MINK_PTC_BACKEND` / `MINK_PTC_MODE` | `native_python` / `tool`（无 stdlib 时 `off`） | 控制通道是每子进程的 `MINK_PTC_STDIO_CTRL=1`；IEC 只接受 stdio 三个 fd，fd 3 会被拒 |
 | `MINK_NATIVE_PYTHON_STDLIB` | `python312.zip:…:/data/storage/el1/bundle/libs/arm64` | PYTHONPATH 形态；不设时 CPython 按 `argv[0]` 找 prefix 会退化 |
@@ -79,7 +80,7 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 
 ### 原生 ↔ Web 桥
 
-`window.minkNative` 只有这 11 个方法；`MinkBridge` 与 `methodList` 必须一一对应：
+`window.minkNative` 只有这 13 个方法；`MinkBridge` 与 `methodList` 必须一一对应：
 
 | 方法 | 用途 | web 侧怎么用 |
 |---|---|---|
@@ -93,6 +94,8 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 | `setThemeMode(mode)` | `light` / `dark` / `system`；`system` 回到 `COLOR_MODE_NOT_SET` | 主题切换，传**原始偏好**而不是解析后的明暗 |
 | `shareText(text)` | 系统分享面板；≤60k 字符，超限返回 `false` | 消息气泡「分享」，仅 `shareText !== undefined` 时渲染 |
 | `setKeepScreenOn(on)` | 有运行中会话时保持常亮（原生设置页开关，默认关） | `nativeSetKeepScreenOn` |
+| `scanQrCode()` | 同步启动 Scan Kit 扫描 `mink-pair-v2` 二维码（返回是否已拉起）；勿用 `asyncMethodList`，ArkWeb 不会等待其 Promise | 配对弹窗「扫码配对」，与 `takeScanResult` 同时存在时才渲染 |
+| `takeScanResult()` | 读取扫码状态：`pending` / `ok:<内容>` / `empty` | `nativeScanQrCode` 每 120ms 轮询，拿到结果后自动触发配对 |
 | `closeApp()` | 退出应用 | Web 没有可处理的返回时 |
 
 - web 侧一律用 mink 仓库 `data/native.ts` 的包装函数，不直接碰 `window.minkNative`。

@@ -10,6 +10,7 @@ export const init: (
   maxRunning: number,
   pythonStdlibZip: string | null,
   iecSocket: string | null,
+  deviceName?: string | null,
 ) => void;
 
 export const startServer: () => number;
