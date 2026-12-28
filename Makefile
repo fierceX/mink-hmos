@@ -55,7 +55,7 @@ help:
 	@echo "make typst   构建 libtypst.so（IEC 的 typst 命令）"
 	@echo "make pycli   构建 libpycli.so（IEC 的 python3 命令）"
 	@echo "make sync    构建三个 .so 并复制到 app/entry/libs/arm64-v8a"
-	@echo "make build   sync + 打包 hap"
+	@echo "make build   sync + 打包 hap（default product，开源/侧载版）"
 	@echo "make deploy  build + 装机启动（DEVICE=<ip:port>）"
 	@echo "make test    两边各自的检查（cargo test / tsc / vitest）"
 
@@ -70,7 +70,8 @@ build: sync
 release: sync
 	./scripts/release-sign.sh
 
-# App Pack（.app）：商店上传需要的格式。
+# App Pack（.app）：商店上传需要的格式（store product，带华为帐号认证登录）。
+# client_id 读 HUAWEI_CLIENT_ID 或 $SIGN_DIR/client_id（见 scripts/release-app.sh）。
 app: sync
 	./scripts/release-app.sh
 

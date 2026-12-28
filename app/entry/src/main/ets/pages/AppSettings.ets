@@ -12,12 +12,14 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import router from '@ohos.router';
+import BuildProfile from 'BuildProfile';
 import mink from 'libmink_mobile.so';
 import {
   openSystemNotificationSettings,
   queryNotificationAvailability,
   requestNotificationPermission,
 } from '../utils/sessionNotify';
+import { clearHuaweiAuth, huaweiLoginRequired, loadHuaweiAuth } from '../utils/huaweiAuth';
 
 /** 设置文件的形状（与 Rust 侧读取的字段保持一致）。 */
 export interface AppSettings {
@@ -113,6 +115,13 @@ struct AppSettingsPage {
   @State systemNotifyEnabled: boolean = false;
   /** 系统横幅通知开关（只读展示 + 引导）。 */
   @State systemBannerEnabled: boolean = true;
+  /** 商店版才显示华为帐号区块；开源版不展示。 */
+  @State showHuaweiAccount: boolean = false;
+  /** 本地保存的华为帐号 openID（展示时掩码）。 */
+  @State huaweiOpenID: string = '';
+  /** 华为帐号头像与昵称（授权获取，用于帐号区展示）。 */
+  @State huaweiAvatarUri: string = '';
+  @State huaweiNickName: string = '';
 
   aboutToAppear(): void {
     const home = getContext(this).filesDir;
@@ -125,6 +134,13 @@ struct AppSettingsPage {
     this.keepScreenOn = settings.keep_screen_on;
     this.notifyOnFinish = settings.notify_on_finish;
     this.notifyBanner = settings.notify_banner;
+    this.showHuaweiAccount = huaweiLoginRequired();
+    if (this.showHuaweiAccount) {
+      const auth = loadHuaweiAuth(home);
+      this.huaweiOpenID = auth === null ? '' : auth.openID;
+      this.huaweiAvatarUri = auth === null ? '' : auth.avatarUri;
+      this.huaweiNickName = auth === null ? '' : auth.nickName;
+    }
     void this.refreshNotifyAvailability();
     if (root !== null && root.startsWith('/storage/Users/currentUser/Download')) {
       try {
@@ -293,16 +309,47 @@ struct AppSettingsPage {
   }
 
   /**
-   * 页脚展示的版本：取应用 `versionName`（与上架包一致），读取失败才回落到
-   * 运行时 crate 版本——后者是 `rust/Cargo.toml` 的版本，不会跟着发版走。
+   * 页脚展示的版本：优先取 product 的展示版本（可与 AGC 要求的数字版
+   * versionName 不同，例如 1.0.0-RC2）；缺省时才回落到应用 `versionName`，
+   * 读取失败才回落到运行时 crate 版本（`rust/Cargo.toml`，不会跟着发版走）。
    */
   private versionLabel(): string {
+    const displayVersion: string = BuildProfile.MINK_DISPLAY_VERSION;
+    if (displayVersion !== '') {
+      return displayVersion;
+    }
     try {
       return bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
     } catch (e) {
       console.info(`[mink-app] bundle version unreadable: ${(e as BusinessError).message}`);
       return mink.version();
     }
+  }
+
+  /** 退出华为帐号登录：清本地登录态并回登录页（不结束进程）。 */
+  private logoutHuawei(): void {
+    clearHuaweiAuth(getContext(this).filesDir);
+    this.huaweiOpenID = '';
+    this.huaweiAvatarUri = '';
+    this.huaweiNickName = '';
+    this.notice = '';
+    try {
+      router.clear();
+    } catch (e) {
+      console.info(`[mink-app] clear router failed: ${(e as BusinessError).message}`);
+    }
+    router.replaceUrl({ url: 'pages/HuaweiLogin' })
+      .catch((err: BusinessError) => {
+        console.info(`[mink-app] route to login failed: ${err.message}`);
+      });
+  }
+
+  /** 展示用：openID 只露出头尾，避免整串铺在设置页。 */
+  private maskOpenId(openID: string): string {
+    if (openID.length <= 8) {
+      return '已认证';
+    }
+    return `${openID.slice(0, 4)}****${openID.slice(-4)}`;
   }
 
   /** 消费系统返回键：退回上一页而不是整个 Ability。 */
@@ -453,6 +500,42 @@ struct AppSettingsPage {
       .padding(12)
       .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
       .borderRadius(10)
+
+      if (this.showHuaweiAccount) {
+        Text('帐号').fontSize(15).fontWeight(FontWeight.Medium).width('100%')
+        Column({ space: 8 }) {
+          Row({ space: 10 }) {
+            if (this.huaweiAvatarUri !== '') {
+              Image(this.huaweiAvatarUri)
+                .width(40).height(40).borderRadius(20).objectFit(ImageFit.Cover)
+            } else {
+              Text(this.huaweiNickName !== '' ? this.huaweiNickName.charAt(0) : '华')
+                .width(40).height(40).borderRadius(20)
+                .textAlign(TextAlign.Center).fontSize(16).fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.ohos_id_color_text_primary'))
+                .backgroundColor($r('sys.color.ohos_id_color_sub_background'))
+            }
+            Column({ space: 4 }) {
+              Text(this.huaweiNickName !== '' ? this.huaweiNickName : '华为帐号')
+                .fontSize(14).fontColor($r('sys.color.ohos_id_color_text_primary'))
+              Text(this.huaweiOpenID !== '' ? `已认证：${this.maskOpenId(this.huaweiOpenID)}` : '未登录')
+                .fontSize(11).fontColor($r('sys.color.ohos_id_color_text_secondary'))
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Button('退出登录')
+              .buttonStyle(ButtonStyleMode.TEXTUAL)
+              .fontColor($r('sys.color.ohos_id_color_warning'))
+              .onClick(() => { this.logoutHuawei(); })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor($r('sys.color.ohos_id_color_card_bg'))
+        .borderRadius(10)
+      }
 
       Text('用户配置（home/.minkrc）')
         .fontSize(15).fontWeight(FontWeight.Medium).width('100%')

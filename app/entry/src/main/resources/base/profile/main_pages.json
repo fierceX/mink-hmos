@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/Index",
+    "pages/HuaweiLogin",
     "pages/AppSettings",
     "pages/WorkspaceFiles",
     "pages/Workspaces"

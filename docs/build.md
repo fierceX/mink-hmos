@@ -1,6 +1,6 @@
 # 构建与部署
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-28
 
 从零到真机跑通一轮对话所需的全部步骤。
 
@@ -29,6 +29,8 @@ cp app/build-profile.example.json5 app/build-profile.json5
 $EDITOR app/build-profile.json5    # 填入 DevEco 自动签名生成的证书路径与口令
 ```
 
+模板里定义了两个 product：`default`（开源 / 侧载，默认，不需要华为帐号登录）与 `store`（AppGallery 上架，启动强制 Account Kit 认证）。日常开发与 `make build` / `make deploy` 用 `default` 即可；只有发商店包才需 `store`（见[商店版华为帐号登录](#商店版华为帐号登录account-kit)）。
+
 应用不再随包播种 `.minkrc`：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`；导入不会在工作区生成 `.minkrc`。导入成功后热重载配置：新会话立即生效，不重启应用或 HTTP 服务。
 
 `[provider] image_input`（`on`/`off`）显式决定能不能读图；不写时看 `[provider] vision_models` 是否含当前模型（别名展开后的真实 id）。未声明 `vision_models` 时默认只放 `deepseek-flash`，换模型要读图就在设置页打开「支持读图」，或把模型加进这个列表。
@@ -41,7 +43,7 @@ make so            # 只编 Rust：libmink_mobile.so
 make typst         # 只编 libtypst.so（IEC 的 typst 命令）
 make pycli         # 只编 libpycli.so（IEC 的 python3 命令）
 make sync          # 三个 .so 都编并复制到 app/entry/libs/arm64-v8a
-make build         # sync + 打包 hap
+make build         # sync + 打包 hap（default product，开源/侧载版）
 make deploy DEVICE=192.168.3.174:34285
 ```
 
@@ -150,6 +152,39 @@ cd ../mink/apps/web && npx tsc --noEmit && npx vitest run   # 前端在 mink 仓
 
 真机验收：`Bash`、`Python`、`RunCode`（含 `await tools.X()`）、`WebSearch`/`WebFetch`、图片附件与读图、上传文件、多工作区、切后台后的长时任务。
 
+## 商店版华为帐号登录（Account Kit）
+
+合规审核要求应用提供身份认证。商店版用华为帐号登录（Account Kit）做启动门禁；开源/侧载版不需要，也不依赖 AGC 配置。
+
+| product | 用途 | `MINK_HUAWEI_LOGIN` | 登录 |
+|---|---|---|---|
+| `default` | 开源 / 侧载（`make build` / `make deploy` 默认） | `false` | 无门禁，直接进工作台 |
+| `store` | AppGallery（`make app`） | `true` | 首次启动强制 `pages/HuaweiLogin`（`LoginWithHuaweiIDButton`，`LoginType.ID`），随后申请 `profile` scope 拉起头像昵称授权页，确认后本地落 `<filesDir>/home/huawei-auth.json`（openID / unionID / avatarUri / nickName / loginAt），一次登录长期有效、不做服务端校验，设置页展示头像昵称并可退出登录 |
+
+实现要点：
+
+- 开关来自 product 级 `buildOption.arkOptions.buildProfileFields.MINK_HUAWEI_LOGIN`，经 `BuildProfile` 生成常量读取；开源版代码里虽有登录页，但 `EntryAbility` 不会路由到它，不调用 Account Kit，也不需要 `client_id`。设置页页脚展示版本优先取 `buildProfileFields.MINK_DISPLAY_VERSION`（当前 `1.0.0-RC2`），避免把字母/连字符写进上架包 `versionName`。
+- 门禁在 `EntryAbility` 入口（含分享 `onNewWant`）；登录前不创建 `Index`，mink 运行时与本地 HTTP 服务不启动；通知 / 快捷方式载荷留在 `AppStorage`，登录后照常消费。
+- 不新增系统权限（Account Kit 无需额外 `requestPermissions`，现有 `INTERNET` 足够）。
+
+**前置条件（AGC）**：
+
+1. 在 AppGallery Connect 创建应用（包名 `com.fiercex.mink`），开通 Account Kit；
+2. 在 AGC 登记正式签名证书指纹（如要用调试证书测 store product，也登记调试证书指纹）；
+3. 若「应用 Client ID」与「APP ID」不同：获取 Client ID，写入 `~/.ohos/mink-release/client_id`（或构建时 `HUAWEI_CLIENT_ID=... make app`）；两者相同时无需 Client ID，也不需要写该文件。
+
+`client_id` 不进仓库：`module.json5` 没有 product 级变体，若提供则由 `scripts/release-app.sh` 在构建 `store` 前临时注入 module 级 `metadata`，并在 trap 中恢复；未提供时自动跳过注入。常见登录错误：`1001500001` 证书指纹校验失败（AGC 未登记当前签名指纹 / 非正式签名包）、`1001502001` 设备未登录华为帐号、`1001502003` Client ID 未配置或错误、`1001502005` 网络错误。
+
+编译验证（不需要 AGC，本机调试证书即可）：
+
+```bash
+cd app && DEVECO_SDK_HOME="$HOME/Downloads/command-line-tools/sdk" \
+  "$HOME/Downloads/command-line-tools/hvigor/bin/hvigorw" assembleHap \
+  --mode module -p module=entry@default -p product=store -p buildMode=debug --no-daemon
+```
+
+生成物 `app/entry/build/store/generated/profile/default/BuildProfile.ets` 应含 `MINK_HUAWEI_LOGIN = true`；`default` product 则生成在 `app/entry/build/default/generated/profile/default/`，值为 `false`。
+
 ## 正式签名与上架
 
 前置材料放在默认目录 `~/.ohos/mink-release/`（可用 `SIGN_DIR` 覆盖）：
@@ -168,7 +203,7 @@ make release
 流程：临时移除 `build-profile.json5` 的 `signingConfig` → `devecocli build --build-mode release`
 产出 unsigned HAP → `hap-sign-tool sign-app` 本地签名 → `verify-app` 验签。
 App Pack（`make app`）会对包内 HAP 逐个正式签名并验签，再重打包 `.app` 签外层并验签；
-上架包 `versionName` 只使用数字和点（如 `1.0.0`），不能带 `-rc.1` 等字母/连字符。
+上架包 `versionName` 只使用数字和点（如 `1.0.0`），不能带 `-rc.1` 等字母/连字符；设置页的展示版本用 `buildProfileFields.MINK_DISPLAY_VERSION`（如 `1.0.0-RC2`），不必改动上架包 `versionName`。
 
 产物：
 
@@ -192,8 +227,11 @@ AGC 上传需要 **`.app`（App Pack）**；`.hap` 只能装机调试，文件�
 
 ```bash
 make app
+# 默认 product=store；若 Client ID 与 APP ID 不同，client_id 从 $SIGN_DIR/client_id 或 HUAWEI_CLIENT_ID 读取
 # → dist/mink-hmos-1.0.0-signed.app
 ```
+
+`make app` 现在默认构建 `store` product（带华为帐号登录）；脚本完成解包 unsigned `.app`、逐 HAP 正式签名并验签、重打包、外层 `.app` 签名与最终验签，产物在 `app/build/outputs/store/`。开源/侧载仍用 `make build`（`default` product）。
 
 图标资源：
 

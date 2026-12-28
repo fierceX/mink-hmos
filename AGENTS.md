@@ -1,6 +1,6 @@
 # Mink 鸿蒙 app
 
-> 更新日期：2026-12-16
+> 更新日期：2026-12-28
 
 agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/SSE），只有 LLM 推理走
 云端；UI 是 mink 仓库 `apps/web` 的 React 工作台，编译期由 `mink-server/build.rs` 跑
@@ -75,6 +75,23 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 - 配置解析失败的错误只回第一行定位（`TOML parse error at line N`），不再回显源码；
   所以手机日志/UI 里看不到用户密钥。
 
+### 商店版 / 开源版 product（华为帐号登录）
+
+- 工程只有两个 product：`default`（开源/侧载，默认）与 `store`（AppGallery 上架）。
+  唯一差异开关是 product 级 `buildOption.arkOptions.buildProfileFields.MINK_HUAWEI_LOGIN`，
+  经 `BuildProfile` 生成常量在 ArkTS 读取；**不要**在代码里用设备 / 包名 / 环境变量做平台分支。
+  `BuildProfile` 字段是字面量类型，需先赋给 `boolean` 再比较（见 `utils/huaweiAuth.ets`）。
+- `store` 在 `EntryAbility` 入口强制门禁：未认证先加载 `pages/HuaweiLogin`（Account Kit
+  `LoginWithHuaweiIDButton` 登录 + `AuthorizationWithHuaweiIDRequest` 申请 `profile` scope
+  拉起头像昵称授权页，确认弹窗后把 openID/unionID/avatarUri/nickName 写入
+  `<filesDir>/home/huawei-auth.json`），之后一次登录长期有效、不做服务端校验；
+  `default` 下 `huaweiLoginRequired()` 恒为 false，不调用 Account Kit、不需要 `client_id`。
+- 新增入口（通知跳转、分享 `onNewWant` 等）必须经过 `isHuaweiLoggedIn()`；登录前不创建
+  `Index`，因此 mink 运行时与本地 HTTP 服务不会启动。
+- **不要把 `client_id` 写进 `module.json5` 提交**：若应用 Client ID 与 APP ID 不同，`store` 发布需从 `HUAWEI_CLIENT_ID` 或 `$SIGN_DIR/client_id` 取值，由 `scripts/release-app.sh` 临时注入并恢复；两者相同时无需提供、脚本跳过注入。`module.json5` 没有 product 级变体。
+- `app/build-profile.json5` 被 `.gitignore` 排除：改 product / target 映射必须同步
+  `app/build-profile.example.json5`。
+
 ### 原生 ↔ Web 桥
 
 `window.minkNative` 只有这 13 个方法；`MinkBridge` 与 `methodList` 必须一一对应：
@@ -127,6 +144,7 @@ ArkWeb 没开 `onWindowNew`，`target="_blank"` / `window.open` 会被静默吞�
 | `Python` / `RunCode` | `rust/src/{native_py,python_backend}.rs`、`native/pycmd.c` | `make pycli` |
 | `typst` 命令 | `rust/typst-cmd/` | `make typst`；桌面可直接 `cargo run -p typst-cmd` 迭代 |
 | 桥方法 / 下载 / 生命周期 | `app/entry/src/main/ets/pages/Index.ets` | mink 仓库 `apps/web/src/data/native.ts` |
+| 商店版登录门禁 / product 开关 | `entryability/EntryAbility.ets`、`pages/HuaweiLogin.ets`、`utils/huaweiAuth.ets` | `app/build-profile.example.json5`、`scripts/release-app.sh` |
 | 原生页面（设置 / 文件 / 对话） | `app/entry/src/main/ets/pages/*.ets` | — |
 | 文件打开 / 分享 / 删除的权限判定 | `utils/{fileActions,protectedPaths}.ets` | — |
 | **Web UI 本身** | **不在本仓库**：mink 仓库 `apps/web` | 重编 `.so` 会自动构建并嵌入 |
@@ -156,8 +174,18 @@ make test                     # fmt + clippy(mink-mobile) + clippy(typst-cmd) + 
 
 前端在 mink 仓库：`cd ../mink/apps/web && npx tsc --noEmit && npx vitest run`。
 
-构建与装机：`make sync` → `make build` → `make deploy DEVICE=<ip:port>`，细节见
-[build](./docs/build.md)。
+构建与装机：`make sync` → `make build` → `make deploy DEVICE=<ip:port>`（`default` product，开源/侧载版，无需登录），
+细节见 [build](./docs/build.md)。
+
+商店版构建：`make app`（`store` product，带华为帐号登录；需已登记指纹的正式证书；若 Client ID 与 APP ID 不同才需 `HUAWEI_CLIENT_ID` / `$SIGN_DIR/client_id`）。
+
+两个 product 的 ArkTS 编译验证（本机调试证书即可，不需要 AGC）：
+
+```bash
+cd app && DEVECO_SDK_HOME="$HOME/Downloads/command-line-tools/sdk" \
+  "$HOME/Downloads/command-line-tools/hvigor/bin/hvigorw" assembleHap \
+  --mode module -p module=entry@default -p product=store -p buildMode=debug --no-daemon
+```
 
 真机验收：`Bash` / `Python` / `RunCode`（含 `await tools.X()`）/ `WebSearch` / `WebFetch` /
 图片附件与读图 / 上传文件 / 多工作区 / 后台保活 / `typst compile` 出 PDF 与 PNG /

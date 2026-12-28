@@ -62,6 +62,7 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | 后台通知 | 会话完成 / 失败 / 中断 / 待确认时发本地通知 | 可用；可在设置页开关通知与顶部条幅，点击通知直达会话 |
 | 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」 | 可用 |
 | 设备互控 | 零 IP 局域网自动发现 + 自建跨网中继，Scan Kit 扫码配对与设备名自动交换 | 可用（跟进 mink `1.0.0-rc.2`） |
+| 商店版身份认证 | Account Kit 华为帐号登录门禁（`store` product） | 已接入（需正式证书指纹；Client ID 与 APP ID 不同时还需 `client_id`）；开源 `default` product 免登录 |
 
 ## 截图
 
@@ -81,9 +82,11 @@ git lfs install && git lfs pull          # 原生库与 Python 运行时走 LFS
 
 make so            # 只编 Rust 侧
 make sync          # 编译并把 libmink_mobile.so 复制进 app
-make build         # sync + 打包 hap
+make build         # sync + 打包 hap（default product，开源/侧载版，无需登录）
 make deploy DEVICE=<ip:port>
 ```
+
+`make build` / `make deploy` 使用 `default` product（开源/侧载版）；AppGallery 商店版用 `make app`（`store` product），首次启动强制华为帐号认证登录（Account Kit，需要正式证书指纹；Client ID 与 APP ID 不同时还需 `client_id`，详见 [docs/build.md](./docs/build.md)）。
 
 交叉编译的环境变量由 Makefile 注入，**不要直接 `cargo build --target`**（会缺 linker / `-lpython3.12`，见[排障](./docs/troubleshooting.md)）。
 
@@ -104,11 +107,12 @@ native/pycmd.c        `python3` 命令的 C 垫片（→ libpycli.so）
 app/                  HarmonyOS 工程
   entry/src/main/ets/entryability/EntryAbility.ets  生命周期、长时任务与后台通知
   entry/src/main/ets/pages/Index.ets           ArkWeb 宿主 + 原生桥（含扫码 / 通知跳转）+ 下载委托
-  entry/src/main/ets/pages/AppSettings.ets     工作区位置、导入配置、防熄屏 / 通知开关与版本信息
+  entry/src/main/ets/pages/HuaweiLogin.ets    商店版华为帐号登录门禁（Account Kit）
+  entry/src/main/ets/pages/AppSettings.ets     工作区位置、导入配置、防熄屏 / 通知开关、华为帐号与版本信息
   entry/src/main/ets/pages/WorkspaceFiles.ets  文件管理器（打开 / 分享 / 删除）
   entry/src/main/ets/pages/Workspaces.ets      删除工作区的对话（保留文件）
   entry/src/main/ets/service/IecRuntime.ets    IEC 运行时准备与 launcher 指纹
-  entry/src/main/ets/utils/                    文件动作、受保护路径、分享入口、后台通知轮询
+  entry/src/main/ets/utils/                    文件动作、受保护路径、分享入口、后台通知轮询、华为登录态
   entry/libs/arm64-v8a/                        随包原生库（LFS）
   entry/src/main/resources/rawfile/            Python 运行时 zip（LFS）
 
@@ -137,7 +141,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 194–217 MB（随 Web 内容变）。
 - 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
-- 仓库尚未配置 CI；`tag = "v0.15.0"` 已在 mink 仓库发布（指向 `e1d4dbc`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
+- 仓库尚未配置 CI；`tag = "v1.0.0-rc.2"` 已在 mink 仓库发布（指向 `e629b6a`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
 
 ## 文档
 

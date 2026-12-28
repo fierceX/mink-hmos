@@ -19,6 +19,7 @@ import mink from 'libmink_mobile.so';
 import { readIncoming, stageIncoming } from '../utils/incoming';
 import { SessionNotifier } from '../utils/sessionNotify';
 import { loadAppSettings } from '../pages/AppSettings';
+import { isHuaweiLoggedIn } from '../utils/huaweiAuth';
 
 const DOMAIN = 0x0000;
 const TAG = 'MinkAbility';
@@ -93,8 +94,13 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
-    // 由分享拉起时直接进保存页：这条路径不加载 WebView，也不用等运行时初始化。
-    const entry = readIncoming().length > 0 ? 'pages/WorkspaceFiles' : 'pages/Index';
+    // 商店版（MINK_HUAWEI_LOGIN=true）未认证时先停登录页；开源版
+    // isHuaweiLoggedIn() 恒为 true，直接进工作台。登录前不创建 Index，
+    // 因此 mink 运行时与本地 HTTP 服务都不会启动。
+    // 由分享拉起时，登录完成后仍会按 readIncoming() 进入保存页。
+    const entry = !isHuaweiLoggedIn(this.context.filesDir)
+      ? 'pages/HuaweiLogin'
+      : (readIncoming().length > 0 ? 'pages/WorkspaceFiles' : 'pages/Index');
     windowStage.loadContent(entry, (err) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
@@ -120,10 +126,18 @@ export default class EntryAbility extends UIAbility {
     if (!this.stageShared(want, false)) {
       return;
     }
-    router.pushUrl({ url: 'pages/WorkspaceFiles', params: { mode: 'save' } })
-      .catch((error: BusinessError) => {
-        hilog.warn(DOMAIN, TAG, 'push save page failed: %{public}s', JSON.stringify(error));
-      });
+    // 商店版未登录时先压登录页；登录成功后凭 readIncoming() 进保存页。
+    if (isHuaweiLoggedIn(this.context.filesDir)) {
+      router.pushUrl({ url: 'pages/WorkspaceFiles', params: { mode: 'save' } })
+        .catch((error: BusinessError) => {
+          hilog.warn(DOMAIN, TAG, 'push save page failed: %{public}s', JSON.stringify(error));
+        });
+    } else {
+      router.pushUrl({ url: 'pages/HuaweiLogin' })
+        .catch((error: BusinessError) => {
+          hilog.warn(DOMAIN, TAG, 'push login page failed: %{public}s', JSON.stringify(error));
+        });
+    }
   }
 
   /** 把 Want 里的文件拷进缓存；返回是否收到了文件。 */

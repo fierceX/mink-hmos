@@ -33,6 +33,34 @@
             caseSensitiveCheck: true,
             useNormalizedOHMUrl: true,
           },
+          // 开源 / 侧载版：不需要华为帐号登录，BuildProfile.MINK_HUAWEI_LOGIN = false。
+          arkOptions: {
+            buildProfileFields: {
+              MINK_HUAWEI_LOGIN: false,
+              MINK_DISPLAY_VERSION: '1.0.0-RC2',
+            },
+          },
+        },
+      },
+      {
+        // 应用市场（AppGallery）版：强制华为帐号认证登录。
+        // client_id 与签名指纹走本地配置，由 scripts/release-app.sh 注入。
+        name: 'store',
+        signingConfig: 'default',
+        targetSdkVersion: '26.0.0',
+        compatibleSdkVersion: '26.0.0',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: true,
+          },
+          arkOptions: {
+            buildProfileFields: {
+              MINK_HUAWEI_LOGIN: true,
+              MINK_DISPLAY_VERSION: '1.0.0-RC2',
+            },
+          },
         },
       },
     ],
@@ -54,6 +82,7 @@
           name: 'default',
           applyToProducts: [
             'default',
+            'store',
           ],
         },
       ],
