@@ -22,7 +22,7 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 
 ### 依赖 mink
 
-- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v0.15.0**（已含设备互控、扫码配对等能力）。
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v1.0.0-rc.2**（已含设备互控、扫码配对等能力）。
 - `[patch."https://github.com/fierceX/mink.git"]` 那段**默认注释掉**：出包走远端 tag。
   要联调本地 `../../mink` 源码时再取消注释，改指同级目录。
 - 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败

@@ -114,8 +114,8 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ```toml
 [dependencies]
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v0.15.0", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.15.0", default-features = false, features = ["web-api", "mcp-http", "peer-lan", "peer-relay"] }
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.2", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.2", default-features = false, features = ["web-api", "mcp-http", "peer-lan", "peer-relay"] }
 
 # 本地联调时取消注释；默认关闭，出包走远端 tag
 #[patch."https://github.com/fierceX/mink.git"]
@@ -124,7 +124,7 @@ mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.15.0", de
 #mink-mcp    = { path = "../../mink/crates/mink-mcp" }
 ```
 
-- **CI / 他人构建**：靠 `tag = "v0.15.0"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
+- **CI / 他人构建**：靠 `tag = "v1.0.0-rc.2"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
   首次换 tag 后要给 checkout 软链一份 `apps/web/node_modules`，否则
   `mink-server/build.rs` 的 `npm run build` 会以 `vite: command not found` 失败。
 - **本地开发**：取消 `[patch]` 注释，指回同级目录的 `mink`，改 mink 立即生效。
@@ -134,7 +134,7 @@ mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v0.15.0", de
 
 `tag` 名要核对远端实际有的引用（`git ls-remote --tags https://github.com/fierceX/mink.git`）：
 发版脚本按 `v{version}` 打 tag，历史上也出现过只推 `mink-core-v{version}` 的情况。
-`v0.15.0` 已确认存在（指向 `e1d4dbc`），已包含 `peer-lan` / `peer-relay` feature（设备互控与跨网中继）。
+`v1.0.0-rc.2` 已确认存在（指向 `e629b6a`），已包含 `peer-lan` / `peer-relay` feature（设备互控与跨网中继）。
 
 ## CI
 
@@ -167,6 +167,8 @@ make release
 
 流程：临时移除 `build-profile.json5` 的 `signingConfig` → `devecocli build --build-mode release`
 产出 unsigned HAP → `hap-sign-tool sign-app` 本地签名 → `verify-app` 验签。
+App Pack（`make app`）会对包内 HAP 逐个正式签名并验签，再重打包 `.app` 签外层并验签；
+上架包 `versionName` 只使用数字和点（如 `1.0.0`），不能带 `-rc.1` 等字母/连字符。
 
 产物：
 
@@ -190,7 +192,7 @@ AGC 上传需要 **`.app`（App Pack）**；`.hap` 只能装机调试，文件�
 
 ```bash
 make app
-# → dist/mink-hmos-0.1.0-signed.app
+# → dist/mink-hmos-1.0.0-signed.app
 ```
 
 图标资源：
@@ -198,8 +200,8 @@ make app
 | 用途 | 路径 | 当前 |
 |---|---|---|
 | 应用图标（桌面） | `app/AppScope/resources/base/media/{foreground,background}.png` + `layered_image.json` | 1024×1024 |
-| Ability 图标 / 启动页 | `app/entry/src/main/resources/base/media/{foreground,background,startIcon}.png` | **1×1 占位** |
+| Ability 图标 / 启动页 | `app/entry/src/main/resources/base/media/{foreground,background,startIcon}.png` | 1024×1024 |
 
 `layered_image.json` 把前景与背景组合成自适应图标；替换时保持文件名与 JSON 不变即可。
-上架前需把 entry 下的 1×1 占位换成正式图（`startIcon` 建议 512×512 或 1024×1024）。
+entry 下的图标与 AppScope 保持一致，`startIcon` 使用正式 1024×1024 图标。
 AGC 后台上传的商店图标是单独一份，与包内资源无关。
