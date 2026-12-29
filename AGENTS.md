@@ -22,7 +22,7 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 
 ### 依赖 mink
 
-- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v1.0.0-rc.2**（已含设备互控、扫码配对等能力）。
+- `mink` / `mink-server` 从 mink 仓库的 **tag** 取，当前远端固定 **v1.0.0-rc.3**（已含设备互控、多组中继、跨设备通知聚合与 Web 通知中心等能力）。
 - `[patch."https://github.com/fierceX/mink.git"]` 那段**默认注释掉**：出包走远端 tag。
   要联调本地 `../../mink` 源码时再取消注释，改指同级目录。
 - 改 tag 或改 mink 源码后必须重新生成 `Cargo.lock`，否则 `cargo check --locked` 失败
@@ -31,6 +31,10 @@ agent 运行时跑在设备本机（`mink-core` 会话层 + `mink-server` HTTP/S
 - 远端 checkout 里没有 `apps/web/node_modules`，而 `mink-server/build.rs` 会跑
   `npm run build`。首次换 tag 后先软链一份：
   `ln -s <mink>/apps/web/node_modules ~/.cargo/git/checkouts/mink-*/<rev>/apps/web/node_modules`。
+- `mink-server` 的 `NotificationHub` 聚合本机与远端通知；Web 在 ArkWeb（存在
+  `window.minkNative`）内对本机事件静默，原生后台通知仍由 ArkTS `SessionNotifier`
+  轮询本地 `/api/sessions`，不要新增重复通道。若改用 `Registry::notifications()`，
+  `restart_server` 后需重新订阅。
 
 ### `init()` 注入的环境变量
 

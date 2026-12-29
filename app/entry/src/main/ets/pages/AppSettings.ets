@@ -310,7 +310,7 @@ struct AppSettingsPage {
 
   /**
    * 页脚展示的版本：优先取 product 的展示版本（可与 AGC 要求的数字版
-   * versionName 不同，例如 1.0.0-RC2）；缺省时才回落到应用 `versionName`，
+   * versionName 不同，例如 1.0.0-RC3）；缺省时才回落到应用 `versionName`，
    * 读取失败才回落到运行时 crate 版本（`rust/Cargo.toml`，不会跟着发版走）。
    */
   private versionLabel(): string {

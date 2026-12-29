@@ -37,7 +37,7 @@
           arkOptions: {
             buildProfileFields: {
               MINK_HUAWEI_LOGIN: false,
-              MINK_DISPLAY_VERSION: '1.0.0-RC2',
+              MINK_DISPLAY_VERSION: '1.0.0-RC3',
             },
           },
         },
@@ -58,7 +58,7 @@
           arkOptions: {
             buildProfileFields: {
               MINK_HUAWEI_LOGIN: true,
-              MINK_DISPLAY_VERSION: '1.0.0-RC2',
+              MINK_DISPLAY_VERSION: '1.0.0-RC3',
             },
           },
         },

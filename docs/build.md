@@ -116,8 +116,8 @@ Web 前端（`apps/web`）在编译期由 `mink-server/build.rs` 跑 `npm run bu
 
 ```toml
 [dependencies]
-mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.2", default-features = false, features = ["runtime", "config-file"] }
-mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.2", default-features = false, features = ["web-api", "mcp-http", "peer-lan", "peer-relay"] }
+mink        = { package = "mink-core", git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.3", default-features = false, features = ["runtime", "config-file"] }
+mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.3", default-features = false, features = ["web-api", "mcp-http", "peer-lan", "peer-relay"] }
 
 # 本地联调时取消注释；默认关闭，出包走远端 tag
 #[patch."https://github.com/fierceX/mink.git"]
@@ -126,7 +126,7 @@ mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.2"
 #mink-mcp    = { path = "../../mink/crates/mink-mcp" }
 ```
 
-- **CI / 他人构建**：靠 `tag = "v1.0.0-rc.2"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
+- **CI / 他人构建**：靠 `tag = "v1.0.0-rc.3"` 从 GitHub 取源码；需要钉死提交时再换回 `rev`。
   首次换 tag 后要给 checkout 软链一份 `apps/web/node_modules`，否则
   `mink-server/build.rs` 的 `npm run build` 会以 `vite: command not found` 失败。
 - **本地开发**：取消 `[patch]` 注释，指回同级目录的 `mink`，改 mink 立即生效。
@@ -136,7 +136,7 @@ mink-server = { git = "https://github.com/fierceX/mink.git", tag = "v1.0.0-rc.2"
 
 `tag` 名要核对远端实际有的引用（`git ls-remote --tags https://github.com/fierceX/mink.git`）：
 发版脚本按 `v{version}` 打 tag，历史上也出现过只推 `mink-core-v{version}` 的情况。
-`v1.0.0-rc.2` 已确认存在（指向 `e629b6a`），已包含 `peer-lan` / `peer-relay` feature（设备互控与跨网中继）。
+`v1.0.0-rc.3` 已确认存在（指向 `f6349ed`），已包含 `peer-lan` / `peer-relay` feature（设备互控、多组中继与跨网中继），以及 rc.3 的跨设备通知聚合与 Web 通知中心。
 
 ## CI
 
@@ -163,7 +163,7 @@ cd ../mink/apps/web && npx tsc --noEmit && npx vitest run   # 前端在 mink 仓
 
 实现要点：
 
-- 开关来自 product 级 `buildOption.arkOptions.buildProfileFields.MINK_HUAWEI_LOGIN`，经 `BuildProfile` 生成常量读取；开源版代码里虽有登录页，但 `EntryAbility` 不会路由到它，不调用 Account Kit，也不需要 `client_id`。设置页页脚展示版本优先取 `buildProfileFields.MINK_DISPLAY_VERSION`（当前 `1.0.0-RC2`），避免把字母/连字符写进上架包 `versionName`。
+- 开关来自 product 级 `buildOption.arkOptions.buildProfileFields.MINK_HUAWEI_LOGIN`，经 `BuildProfile` 生成常量读取；开源版代码里虽有登录页，但 `EntryAbility` 不会路由到它，不调用 Account Kit，也不需要 `client_id`。设置页页脚展示版本优先取 `buildProfileFields.MINK_DISPLAY_VERSION`（当前 `1.0.0-RC3`），避免把字母/连字符写进上架包 `versionName`。
 - 门禁在 `EntryAbility` 入口（含分享 `onNewWant`）；登录前不创建 `Index`，mink 运行时与本地 HTTP 服务不启动；通知 / 快捷方式载荷留在 `AppStorage`，登录后照常消费。
 - 不新增系统权限（Account Kit 无需额外 `requestPermissions`，现有 `INTERNET` 足够）。
 
@@ -203,7 +203,7 @@ make release
 流程：临时移除 `build-profile.json5` 的 `signingConfig` → `devecocli build --build-mode release`
 产出 unsigned HAP → `hap-sign-tool sign-app` 本地签名 → `verify-app` 验签。
 App Pack（`make app`）会对包内 HAP 逐个正式签名并验签，再重打包 `.app` 签外层并验签；
-上架包 `versionName` 只使用数字和点（如 `1.0.0`），不能带 `-rc.1` 等字母/连字符；设置页的展示版本用 `buildProfileFields.MINK_DISPLAY_VERSION`（如 `1.0.0-RC2`），不必改动上架包 `versionName`。
+上架包 `versionName` 只使用数字和点（如 `1.0.2`），不能带 `-rc.1` 等字母/连字符；设置页的展示版本用 `buildProfileFields.MINK_DISPLAY_VERSION`（如 `1.0.0-RC3`），不必改动上架包 `versionName`。
 
 产物：
 
@@ -228,7 +228,7 @@ AGC 上传需要 **`.app`（App Pack）**；`.hap` 只能装机调试，文件�
 ```bash
 make app
 # 默认 product=store；若 Client ID 与 APP ID 不同，client_id 从 $SIGN_DIR/client_id 或 HUAWEI_CLIENT_ID 读取
-# → dist/mink-hmos-1.0.0-signed.app
+# → dist/mink-hmos-1.0.2-signed.app
 ```
 
 `make app` 现在默认构建 `store` product（带华为帐号登录）；脚本完成解包 unsigned `.app`、逐 HAP 正式签名并验签、重打包、外层 `.app` 签名与最终验签，产物在 `app/build/outputs/store/`。开源/侧载仍用 `make build`（`default` product）。

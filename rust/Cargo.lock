@@ -2097,7 +2097,7 @@ dependencies = [
 [[package]]
 name = "mink-config"
 version = "0.1.2"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "libc",
@@ -2110,7 +2110,7 @@ dependencies = [
 [[package]]
 name = "mink-core"
 version = "1.0.0-rc.2"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2147,7 +2147,7 @@ dependencies = [
 [[package]]
 name = "mink-goal"
 version = "0.4.0"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2162,7 +2162,7 @@ dependencies = [
 [[package]]
 name = "mink-mcp"
 version = "0.4.1"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2201,8 +2201,8 @@ dependencies = [
 
 [[package]]
 name = "mink-peer"
-version = "0.15.0"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+version = "1.0.0-rc.3"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2224,8 +2224,8 @@ dependencies = [
 
 [[package]]
 name = "mink-server"
-version = "1.0.0-rc.2"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+version = "1.0.0-rc.3"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -2255,7 +2255,7 @@ dependencies = [
 [[package]]
 name = "mink-trace"
 version = "0.1.3"
-source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.2#e629b6a968ab703da05ca99cf5718026ebe862c0"
+source = "git+https://github.com/fierceX/mink.git?tag=v1.0.0-rc.3#f6349ed9e1c5c81bcff494627c5fdabc4d7134fe"
 dependencies = [
  "anyhow",
  "hex",

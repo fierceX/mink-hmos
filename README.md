@@ -6,10 +6,16 @@
 
   ![Platform](https://img.shields.io/badge/platform-HarmonyOS%20·%20API%2026-3D6BE5)
   ![Rust](https://img.shields.io/badge/rust-1.99%2B-DEA584?logo=rust&logoColor=white)
-  ![Runtime](https://img.shields.io/badge/runtime-mink%201.0.0--rc.1-6E56CF)
-  ![Version](https://img.shields.io/badge/version-1.0.0-1A7F4E)
+  ![Runtime](https://img.shields.io/badge/runtime-mink%201.0.0--rc.3-6E56CF)
+  ![Version](https://img.shields.io/badge/version-1.0.2-1A7F4E)
   ![Status](https://img.shields.io/badge/status-preview-FF8A3D)
   ![License](https://img.shields.io/badge/license-MIT-2EA043)
+
+  <p>
+    <a href="https://appgallery.huawei.com/app/detail?id=com.fiercex.mink">
+      <img src="docs/assets/appgallery-badge.svg" height="56" alt="Explore it on AppGallery · 华为应用市场下载">
+    </a>
+  </p>
 
   <sub>应用名 <b>Mink</b> · <code>com.fiercex.mink</code> · 已在 HUAWEI Pura X 真机验证</sub>
 </div>
@@ -59,9 +65,9 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 | `WebSearch` / `WebFetch` | 独立检索服务（默认 DeepSeek `/v1/tools/`） | 可用；需端点 `[provider.web] client = true` + `[web.retrieval]` 凭据（0.14 起不再复用聊天密钥） |
 | 多工作区 | 每会话独立 `cwd` | 可用 |
 | 后台保活 | `DATA_TRANSFER` 长时任务 | 可用（深度策略未做） |
-| 后台通知 | 会话完成 / 失败 / 中断 / 待确认时发本地通知 | 可用；可在设置页开关通知与顶部条幅，点击通知直达会话 |
-| 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」 | 可用 |
-| 设备互控 | 零 IP 局域网自动发现 + 自建跨网中继，Scan Kit 扫码配对与设备名自动交换 | 可用（跟进 mink `1.0.0-rc.2`） |
+| 后台通知 | 本机会话完成后发原生通知；Web 通知中心聚合本机与跨设备通知 | 可用；原生通知可在设置页开关、顶部条幅，点击直达会话；Web 通知中心支持未读角标、全部已读/清空与一键跳转（ArkWeb 内本机事件静默防重复） |
+| 文件导出 | 原生目录树：打开 / 分享；轨迹报告可「导出 HTML」；远端文件面板支持全类型直接下载 | 可用；附件下载上限 20 MiB，手机端沙箱产物经系统打开 / 分享 |
+| 设备互控 | 零 IP 局域网自动发现 + 多组自建跨网中继（自动择优 / 指定优先）与独立中继管理页，Scan Kit 扫码配对与设备名自动交换 | 可用（跟进 mink `1.0.0-rc.3`） |
 | 商店版身份认证 | Account Kit 华为帐号登录门禁（`store` product） | 已接入（需正式证书指纹；Client ID 与 APP ID 不同时还需 `client_id`）；开源 `default` product 免登录 |
 
 ## 截图
@@ -73,6 +79,8 @@ mink-server（会话层） ──► mink-core（agent 内循环）
 拉取代码，分析，并输出高质量 PDF 报告。缓存命中和轨迹能实时查看。
 
 ## 快速开始
+
+已上架华为应用市场：点击顶部 AppGallery 徽章，或直接访问 <https://appgallery.huawei.com/app/detail?id=com.fiercex.mink>。
 
 前置：macOS、DevEco 命令行工具（`devecocli`）、OpenHarmony NDK、Rust 1.99+、Node 22.22.2+、`git-lfs`。
 
@@ -124,7 +132,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 
 ## 依赖与资产
 
-- **mink 源码走 Git tag**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `v1.0.0-rc.2`（含 `peer-lan` / `peer-relay`），本地 `[patch]` 默认注释，联调时再取消。
+- **mink 源码走 Git tag**：`mink-server` 不在 crates.io，`mink-core` 的移动端接入面也晚于发版；`rust/Cargo.toml` 固定到 `v1.0.0-rc.3`（含 `peer-lan` / `peer-relay` 与多组中继），本地 `[patch]` 默认注释，联调时再取消。
 - **原生库与 Python 运行时走 Git LFS**（345 个文件，约 257 MB）：`git lfs pull` 后才能构建。
 - **不随包提供 `.minkrc`**：首次启动后在「应用设置 → 导入配置文件」选择文件，写入用户层 `<filesDir>/home/.minkrc`，不会在工作区生成 `.minkrc`。
 
@@ -141,7 +149,7 @@ AGENTS.md             面向贡献者 / agent 的仓库契约
 - 保活是 `DATA_TRANSFER` 长时任务，且只在有会话运行时申请；长时间熄屏仍可能被系统回收。
 - ArkWeb + 双解释器常驻内存约 194–217 MB（随 Web 内容变）。
 - 图片输入不再是宿主写死的能力：`.minkrc` 的 `provider.image_input`（`on`/`off`）优先；没写时看 `vision_models` 是否含当前模型。未声明 `vision_models` 时默认只放 `deepseek-flash`，其它模型需要在设置页打开「支持读图」。
-- 仓库尚未配置 CI；`tag = "v1.0.0-rc.2"` 已在 mink 仓库发布（指向 `e629b6a`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
+- 仓库尚未配置 CI；`tag = "v1.0.0-rc.3"` 已在 mink 仓库发布（指向 `f6349ed`），CI 接入前只需处理 `apps/web/node_modules` 的软链。
 
 ## 文档
 

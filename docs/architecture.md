@@ -1,12 +1,12 @@
 # 架构
 
-> 更新日期：2026-12-16
+> 更新日期：2026-12-30
 
 进程模型、请求链路，以及原生与 Web 之间那条刻意画窄的边界。
 
 ## 多端设备互控
 
-Rust 桥在取得回环端口后用 `peer-lan` + `peer-relay` 装配设备互控（`init()` 通过 `MINK_DEVICE_NAME` 传入设备机型名作为默认配对名称），身份和授权随应用私有 `home/peer` 持久化（`peers.json` schema v3 自动启用零 IP 多网卡管理）。用户在设备切换器打开「设备互控设置…」即可直接启用，无需选择本机 IP：同子网优先 mDNS 自动发现并在 60 秒内核对 8 位 EKM 数字；跨网场景可接入自建 `mink-relay`，或直接点击「扫码配对」（通过 `window.minkNative.scanQrCode` 调起鸿蒙 Scan Kit 扫描电脑端生成的 `mink-pair-v2` 本地二维码）并核对主机指纹与 8 位核对码，邀请端支持勾选「同时允许它控制本机」一步完成授权。回到同一内网后，中继会话会通过已配对 mDNS 与端到端 `/status` 携带的 `lan_addrs` 自动切回 `LAN 直连`。
+Rust 桥在取得回环端口后用 `peer-lan` + `peer-relay` 装配设备互控（`init()` 通过 `MINK_DEVICE_NAME` 传入设备机型名作为默认配对名称），身份和授权随应用私有 `home/peer` 持久化（`peers.json` schema v4，自动迁移旧版）。用户在设备切换器打开「设备互控设置…」即可直接启用，无需选择本机 IP：同子网优先 mDNS 自动发现并在 60 秒内核对 8 位 EKM 数字；跨网场景可保存最多 16 组自建 `mink-relay`、并发启用最多 4 组，并选择自动择优（低延迟优先 + 活跃隧道防抖）或指定优先（按序回退 + 离线冷却）；也可在独立全列「中继管理页」（`?view=relays`）中增删改查、测速、切换模式及向已授权远端设备增量推送同步。点击「扫码配对」通过 `window.minkNative.scanQrCode` 调起鸿蒙 Scan Kit 扫描电脑端生成的 `mink-pair-v2` 二维码（含 `relay_fps` 多中继指纹交集），核对主机指纹与 8 位核对码，邀请端支持勾选「同时允许它控制本机」一步完成授权。回到同一内网后，中继会话会通过已配对 mDNS 与端到端 `/status` 携带的 `lan_addrs` 自动切回 `LAN 直连`。
 
 ArkWeb 继续只访问本机 loopback HTTP。Rust 在自动筛选的有效私网网卡与中继通道上运行 Ed25519 RPK TLS 1.3 双向认证，按显式白名单转发会话与 SSE 流。系统挂起进程时无法保证可达，远端失联时页面流内直接提供「重试连接 / 切回本机」按钮，服务重启后也可一键恢复。
 
@@ -91,6 +91,11 @@ Web 工作台 ── POST /api/sessions/{id}/turn ──► mink-server
 
 原生页面不走 SSE：它们改完会话数据后靠 `AppStorage('minkSessionsChanged')` 触发
 `Index.onPageShow` 派发事件通知 Web（见下）。
+
+## 通知
+
+- `mink-server` 进程级 `NotificationHub` 聚合本机与远端通知（对话完成 / 失败、Goal 需人工介入 / 终态、新设备配对请求），Web 通知中心通过 `/api/notifications` 与 `/api/notifications/stream` 展示并支持点击一键跳转；ArkWeb 通过 `window.minkNative` 识别移动宿主后对本机事件静默，避免与原生通知栏重复。
+- 原生后台通知仍由 ArkTS `SessionNotifier` 在后台轮询本机 `/api/sessions`：仅在「运行→非运行」与待确认数增加两种边沿发本地通知，无运行中会话即停止轮询省电；设置页可开关通知与顶部条幅，点击通知直达对应会话。
 
 ## 上下文投影
 

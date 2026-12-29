@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.2 (2026-12-30)
+
+Mink `1.0.0-RC3` 对应应用版本 `1.0.2`。
+
+- 应用版本号升至 `1.0.2`（versionCode 1013），设置页展示版本 `Mink 1.0.0-RC3`；运行时依赖 mink `v1.0.0-rc.3` 远端 tag（`f6349ed`，本地 `[patch]` 关闭），重新编译 `libmink_mobile.so`。
+- 跟进 mink `v1.0.0-rc.3` 应用线更新（`mink-server` / `mink-web` / `mink-peer` / `mink-relay` 推进至 `1.0.0-rc.3`，`mink-core` 保持 `1.0.0-rc.2`）：
+  - Web 通知中心与跨设备聚合通知：通知铃铛 / 未读角标、全部已读 / 清空、通知偏好与点击一键跳转对应设备与对话；接入服务端 `NotificationHub` 与 `/api/notifications` SSE，ArkWeb 内对本机事件静默以免与原生通知栏重复。
+  - 多组中继与独立中继管理页（`?view=relays`）：最多 16 组保存 / 4 组并发，自动择优与指定优先模式、RTT 采集、单节点 / 全量测速、远端设备增量推送同步与两阶段防自锁确认；移动端 ArkWeb 接入硬件返回栈。
+  - 文件面板增强：远端设备开放全类型文件及目录行直接下载，附件下载上限放宽至 20 MiB；本机回环桌面端支持在文件管理器中定位，手机端沙箱场景仍走系统打开 / 分享。
+- README 增加可点击的华为应用市场（AppGallery）商店徽章与下载链接：<https://appgallery.huawei.com/app/detail?id=com.fiercex.mink>。
+
+## 1.0.1 (2026-12-28)
+
+Mink `1.0.0-RC2` 对应应用版本 `1.0.1`。
+
+- 应用版本号升至 `1.0.1`（versionCode 1012），设置页展示版本 `Mink 1.0.0-RC2`。
+- 商店版（`store` product）接入华为帐号登录门禁：Account Kit 登录与头像昵称授权，确认后写入 `<filesDir>/home/huawei-auth.json`；`default` 开源 / 侧载版免登录。
+- 新增 product 级 `MINK_HUAWEI_LOGIN` 与 `MINK_DISPLAY_VERSION` 构建字段；`module.json5` 不提交 `client_id`。
+
 ## 1.0.0 (2026-12-17)
 
 - 应用版本升至 1.0.0（versionCode 1010），运行时依赖 mink `v1.0.0-rc.2` 远端 tag（本地 `[patch]` 已关闭）。
